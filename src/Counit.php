@@ -312,6 +312,15 @@ class Counit
                             // the Throwable over instead of deferring it, so it reaches PHPUnit
                             // synchronously and its native handling applies.
                             $thrown = $e;
+                        } elseif ($caller instanceof TestCase
+                            && !($caller instanceof \Deminy\Counit\TestCase)
+                            && ($e = NotSuccessfulHook::invoke($caller, $e)) === null) {
+                            // A manual-approach test's onNotSuccessfulTest() took the Throwable
+                            // and returned normally: nothing is left to report, the test stays
+                            // passed -- as in blocking mode, where the hook's own Throwable (by
+                            // default the one it was given) is the verdict. Scoped to the manual
+                            // approach: the automatic approach's runBare() calls the hook itself,
+                            // inside this coroutine. See NotSuccessfulHook.
                         } elseif (($e instanceof SkippedTest) || ($e instanceof IncompleteTest)) {
                             $uniqueKey                        = self::uniqueDeferredKey($description, self::$deferredSkips);
                             self::$deferredSkips[$uniqueKey]  = $e;

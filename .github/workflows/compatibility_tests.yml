@@ -259,6 +259,28 @@ jobs:
               ));
           '
 
+      - name: Test onNotSuccessfulTest() Hook
+        # PHPUnit 8/9 call onNotSuccessfulTest() with whatever a test threw (failure, error, skip)
+        # and take what the hook throws as the verdict. The automatic approach runs the whole
+        # runBare() inside the coroutine, so the hook always fired; a manual-approach body that
+        # throws after its first yield used to skip it. counit now calls it before deferring the
+        # verdict (see NotSuccessfulHook): five hook lines and the same summary with and without
+        # Swoole -- the error the hook takes without rethrowing leaves its test passed.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/OnNotSuccessfulHookManualTest.php > /tmp/hook.log 2> /tmp/hook.err || rc=$?
+          cat /tmp/hook.log /tmp/hook.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 6, Assertions: 4, Errors: 1, Failures: 2, Skipped: 1.' /tmp/hook.log
+          test "$(grep -c '^hook: ' /tmp/hook.err)" -eq 5
+          grep -qxF 'hook: testFailsBeforeYield: PHPUnit\Framework\AssertionFailedError' /tmp/hook.err
+          grep -qxF 'hook: testFailsAfterYield: PHPUnit\Framework\AssertionFailedError' /tmp/hook.err
+          grep -qxF 'hook: testErrorsAfterYield: RuntimeException' /tmp/hook.err
+          grep -qxF 'hook: testSkipsAfterYield: PHPUnit\Framework\SkippedTestError' /tmp/hook.err
+          grep -qxF 'hook: testHookTakesTheErrorAfterYield: RuntimeException' /tmp/hook.err
+          if grep -qF 'testHookTakesTheErrorAfterYield' /tmp/hook.log; then exit 1; fi
+          if grep -qF 'counit notice:' /tmp/hook.err; then exit 1; fi
+
       - name: Test Depends Failure Semantics
         # A producer failing only after a yield used to be recorded as passed at that yield: its
         # failure was deferred to an end-of-run notice and its dependent ran anyway, with a NULL
