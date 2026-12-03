@@ -19,6 +19,9 @@ class Helper
      */
     private static array $noticesIssued = [];
 
+    /** The hook flags to restore once PHPUnit's wait for a child process is over; null outside one. */
+    private static ?int $suspendedHookFlags = null;
+
     /**
      * Check to see if running unit tests using counit, with the Swoole extension enabled.
      */
@@ -50,6 +53,37 @@ class Helper
     public static function coroutineHookFlags(): int
     {
         return SWOOLE_HOOK_ALL & ~SWOOLE_HOOK_STDIO & ~SWOOLE_HOOK_FILE & ~SWOOLE_HOOK_PROC;
+    }
+
+    /**
+     * Turns the coroutine hooks off while PHPUnit waits for a child process (a process-isolated
+     * test, a PHPT section), and back on once it has it. The hook mask alone no longer keeps that
+     * wait from yielding: as of PHPUnit 13.5 the wait polls proc_get_status() with usleep(), which
+     * SWOOLE_HOOK_SLEEP turns into a yield as soon as the interval reaches a millisecond -- that
+     * is, whenever the child needs longer than about 1.5 ms to exit after closing its output,
+     * which a loaded machine makes likely. The pending test coroutines then run while no test's
+     * assertion-counting window is open, and the next counter reset wipes what they asserted: the
+     * run's total came out short, depending on the machine's load, and still exited 0. Nothing
+     * else can run while the main coroutine blocks, so only PHPUnit's own calls see the cleared
+     * mask. Unlike the mask Coroutine::set() takes, Runtime::setHookFlags() applies at once.
+     *
+     * resumeCoroutineHooks() is also called at the next test's start and at the end of the run:
+     * were PHPUnit ever to skip the event that ends the wait, the run must not stay blocking.
+     */
+    public static function suspendCoroutineHooks(): void
+    {
+        if (self::$suspendedHookFlags === null && self::isCoroutineFriendly()) {
+            self::$suspendedHookFlags = \Swoole\Runtime::getHookFlags();
+            \Swoole\Runtime::setHookFlags(0);
+        }
+    }
+
+    public static function resumeCoroutineHooks(): void
+    {
+        if (self::$suspendedHookFlags !== null) {
+            \Swoole\Runtime::setHookFlags(self::$suspendedHookFlags);
+            self::$suspendedHookFlags = null;
+        }
     }
 
     /**

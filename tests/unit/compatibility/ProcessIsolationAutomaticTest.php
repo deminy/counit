@@ -75,10 +75,20 @@ class ProcessIsolationAutomaticTest extends TestCase
      * no assertion-counting window is open then, so anything the resumed coroutine asserts would be
      * wiped by the next test's counter reset and vanish from the run's reported total. That is why
      * Helper::coroutineHookFlags() excludes SWOOLE_HOOK_PROC.
+     *
+     * The child also takes a moment to exit after closing its output, as any child does on a loaded
+     * machine: as of PHPUnit 13.5 the parent then polls for the child's end with usleep(), a hooked
+     * call. Without Helper::suspendCoroutineHooks() the suite's total is two assertions short.
      */
     #[RunInSeparateProcess]
     public function testIsolatedTestOutlastingThatCoroutine(): void
     {
+        register_shutdown_function(static function (): void {
+            fclose(STDOUT);
+            fclose(STDERR);
+            usleep(50000);
+        });
+
         sleep(2);
         self::assertTrue(true, 'An assertion is triggered in the child process.');
     }

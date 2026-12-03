@@ -19,6 +19,10 @@ use PHPUnit\Event\Test\PreparationStarted as TestPreparationStarted;
 use PHPUnit\Event\Test\PreparationStartedSubscriber as TestPreparationStartedSubscriber;
 use PHPUnit\Event\Test\Skipped as TestSkipped;
 use PHPUnit\Event\Test\SkippedSubscriber as TestSkippedSubscriber;
+use PHPUnit\Event\TestRunner\ChildProcessFinished;
+use PHPUnit\Event\TestRunner\ChildProcessFinishedSubscriber;
+use PHPUnit\Event\TestRunner\ChildProcessStarted;
+use PHPUnit\Event\TestRunner\ChildProcessStartedSubscriber;
 use PHPUnit\Event\TestRunner\ExecutionFinished;
 use PHPUnit\Event\TestRunner\ExecutionFinishedSubscriber;
 use PHPUnit\Event\TestSuite\Loaded as TestSuiteLoaded;
@@ -167,6 +171,23 @@ final class CounitExtension implements Extension
                 }
             });
 
+            // PHPUnit's wait for a child process must not yield: no assertion-counting window
+            // is open during it. See Helper::suspendCoroutineHooks().
+            $facade->registerSubscriber(new class implements ChildProcessStartedSubscriber {
+                #[\Override]
+                public function notify(ChildProcessStarted $event): void
+                {
+                    Helper::suspendCoroutineHooks();
+                }
+            });
+            $facade->registerSubscriber(new class implements ChildProcessFinishedSubscriber {
+                #[\Override]
+                public function notify(ChildProcessFinished $event): void
+                {
+                    Helper::resumeCoroutineHooks();
+                }
+            });
+
             // Fires before setUp()/#[Before] hooks run, so their assertions are attributed to the
             // test too. Also the earliest point the test's class name is known, which is when the
             // sleep()/usleep() shims for its namespace must be in place -- before any test code
@@ -176,6 +197,8 @@ final class CounitExtension implements Extension
                 public function notify(TestPreparationStarted $event): void
                 {
                     $test = $event->test();
+
+                    Helper::resumeCoroutineHooks();
 
                     if ($test->isTestMethod()) {
                         Attribution::installShims($test->className());
@@ -301,6 +324,8 @@ final class CounitExtension implements Extension
             public function notify(ExecutionFinished $event): void
             {
                 if (Helper::isCoroutineFriendly()) {
+                    Helper::resumeCoroutineHooks();
+
                     // Everything in PHPUnit's static assertion counter at this point was already
                     // harvested into the last test: the counter is read at the end of each test but
                     // only reset at the start of the next one, and no test coroutine can have run
