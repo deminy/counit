@@ -462,7 +462,7 @@ jobs:
         # --strict-global-state (whose before/after comparison now brackets the same exclusive
         # window as in blocking mode).
         run: |
-          for target in BackupGlobalsTest BackupGlobalsManualTest BackupCollateralTest BackupStaticHooksTest WithEnvironmentVariableTest; do
+          for target in BackupGlobalsTest BackupGlobalsManualTest BackupCollateralTest BackupStaticHooksTest WithEnvironmentVariableTest BackupIsolatedTest; do
             rc=0
             ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/backup.log 2> /tmp/backup.err || rc=$?
             cat /tmp/backup.log /tmp/backup.err
@@ -475,6 +475,9 @@ jobs:
               BackupCollateralTest)        grep -qF 'OK (3 tests, 3 assertions)' /tmp/backup.log ;;
               BackupStaticHooksTest)       grep -qF 'OK (4 tests, 4 assertions)' /tmp/backup.log ;;
               WithEnvironmentVariableTest) grep -qF 'OK (2 tests, 4 assertions)' /tmp/backup.log ;;
+              # A process-isolated test is snapshotted in its child: no barrier may run for it in
+              # the parent, where it used to wipe an in-flight test's assertions (3 instead of 5).
+              BackupIsolatedTest)          grep -qF 'OK (3 tests, 5 assertions)' /tmp/backup.log ;;
             esac
           done
           # Run-wide backup configuration: same exact output, serialized under Swoole (notice).

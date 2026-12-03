@@ -46,6 +46,15 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * decides (both default to false). #[WithEnvironmentVariable] has no configuration switch and
  * class- and method-level attributes are cumulative, so any occurrence qualifies the test.
  *
+ * A test carrying #[RunInSeparateProcess] / #[RunTestsInSeparateProcesses] is never bracketed in
+ * THIS process: its snapshot is taken and restored inside the child, whose events are merely
+ * forwarded here afterwards. Neither half applies to it -- and the barrier must not run: the
+ * forwarded Test\PreparationStarted arrives outside any assertion-counting window (the parent
+ * never harvests the static counter for an isolated test), so assertions made by the coroutines
+ * a drain lets finish there would be wiped by the next test's reset, and the run's reported
+ * total came out too low. (--process-isolation needs no check: no test body, hence no test
+ * coroutine, ever runs in the parent.)
+ *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
 final class GlobalState
@@ -151,6 +160,10 @@ final class GlobalState
             $forMethod = $parser->forMethod($className, $methodName);
             $forClass  = $parser->forClass($className);
 
+            if ($forMethod->isRunInSeparateProcess()->isNotEmpty() || self::runsTestsInSeparateProcesses($className)) {
+                return self::$resolved[$key] = ['any' => false, 'statics' => false];
+            }
+
             $metadata = self::methodOrClassLevel($forMethod->isBackupGlobals(), $forClass->isBackupGlobals());
             if ($metadata instanceof BackupGlobals && $metadata->enabled()) {
                 $globals = true;
@@ -169,6 +182,27 @@ final class GlobalState
         }
 
         return self::$resolved[$key] = ['any' => $globals || $statics || $env, 'statics' => $statics];
+    }
+
+    /**
+     * Whether the class asks for process isolation of all its tests. As of PHPUnit 13.2 the
+     * attribute is inherited from parent test classes; before, only the class itself counts.
+     * Erring towards "not isolated" merely keeps the barrier.
+     *
+     * @param class-string $className
+     */
+    private static function runsTestsInSeparateProcesses(string $className): bool
+    {
+        $inherited = Helper::phpunitIncludes(['13.2' => '13.2.0']);
+        $class     = $className;
+
+        do {
+            if (MetadataRegistry::parser()->forClass($class)->isRunTestsInSeparateProcesses()->isNotEmpty()) {
+                return true;
+            }
+        } while ($inherited && ($class = get_parent_class($class)) !== false);
+
+        return false;
     }
 
     /**
