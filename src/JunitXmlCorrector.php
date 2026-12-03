@@ -115,7 +115,7 @@ class JunitXmlCorrector
             // The failures/errors/skipped aggregates count the verdict elements just written
             // (and PHPUnit's own), so the report's counters match its contents.
             foreach ($document->getElementsByTagName('testsuite') as $testSuite) {
-                foreach (['assertions' => null, 'failures' => 'failure', 'errors' => 'error', 'skipped' => 'skipped'] as $attribute => $verdictElement) {
+                foreach (['assertions' => null, 'failures' => 'failure', 'errors' => 'error', 'warnings' => 'warning', 'skipped' => 'skipped'] as $attribute => $verdictElement) {
                     if (!$testSuite->hasAttribute($attribute)) {
                         continue;
                     }
@@ -127,6 +127,11 @@ class JunitXmlCorrector
                                 $total += (int) $testCase->getAttribute('assertions');
                             }
                         } elseif ($testCase->getElementsByTagName($verdictElement)->length > 0) {
+                            $total++;
+                        } elseif ($attribute === 'failures' && !$testSuite->hasAttribute('warnings')
+                            && $testCase->getElementsByTagName('warning')->length > 0) {
+                            // Early PHPUnit 8 releases have no `warnings` aggregate: their
+                            // logger counts a <warning> element among the failures.
                             $total++;
                         }
                     }
@@ -190,6 +195,7 @@ class JunitXmlCorrector
 
             if ($testCase->getElementsByTagName('failure')->length > 0
                 || $testCase->getElementsByTagName('error')->length > 0
+                || $testCase->getElementsByTagName('warning')->length > 0
                 || $testCase->getElementsByTagName('skipped')->length > 0) {
                 continue; // Already carries a verdict.
             }
@@ -202,7 +208,12 @@ class JunitXmlCorrector
 
             // Mirrors the JUnit logger's doAddFault(): failure for an assertion-level
             // Throwable, error otherwise, with the same element text.
-            $type   = $throwable instanceof \PHPUnit\Framework\AssertionFailedError ? 'failure' : 'error';
+            // A PHPUnit warning gets the <warning> element the logger's addWarning() writes.
+            if ($throwable instanceof \PHPUnit\Framework\Warning) {
+                $type = 'warning';
+            } else {
+                $type = $throwable instanceof \PHPUnit\Framework\AssertionFailedError ? 'failure' : 'error';
+            }
             $buffer = sprintf('%s::%s', $className, $name) . "\n";
             $buffer .= trim(
                 \PHPUnit\Framework\TestFailure::exceptionToString($throwable) . "\n"

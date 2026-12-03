@@ -7,6 +7,7 @@ namespace Deminy\Counit;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\TestResult;
+use PHPUnit\Framework\Warning;
 use PHPUnit\Runner\AfterLastTestHook;
 use PHPUnit\Runner\BeforeFirstTestHook;
 use PHPUnit\Runner\BeforeTestHook;
@@ -215,7 +216,8 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
             // it to the public addFailure()/addError() here -- blocking PHPUnit's own
             // classification: an AssertionFailedError fails the test, anything else errors it
             // -- makes the FAILURES!/ERRORS! summary counts, the listings and (via the script's
-            // alignment) the native exit codes 1/2 match a blocking run exactly. A successfully
+            // alignment) the native exit codes 1/2 match a blocking run exactly; a PHPUnit
+            // warning goes to addWarning(), as TestResult::run() classifies it. A successfully
             // replayed entry leaves $deferredFailures, so the script's block only reports what
             // could not be recorded -- and only that fallback still forces exit code 1.
             if (Counit::$testResult instanceof TestResult) {
@@ -226,7 +228,15 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
                     }
 
                     try {
-                        if ($throwable instanceof AssertionFailedError) {
+                        if ($throwable instanceof Warning) {
+                            // A PHPUnit warning (addWarning(), a deprecated assertion or
+                            // expectation method, ...) is thrown by runBare() itself, at its
+                            // very end -- for a test that yielded, after the first yield.
+                            // TestResult::run() catches that class ahead of everything else
+                            // and records a warning: exit code 0, not the error (exit code 2)
+                            // addError() would make of it.
+                            Counit::$testResult->addWarning($test, $throwable, 0.0);
+                        } elseif ($throwable instanceof AssertionFailedError) {
                             Counit::$testResult->addFailure($test, $throwable, 0.0);
                         } else {
                             Counit::$testResult->addError($test, $throwable, 0.0);

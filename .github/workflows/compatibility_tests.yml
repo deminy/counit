@@ -236,6 +236,28 @@ jobs:
                   && $top->getAttribute("errors") === "1"
               ));
           '
+          # A PHPUnit warning (addWarning(), a deprecated assertion method, ...) is thrown by
+          # runBare() at its very end, so for a test that yielded it is replayed too -- as a
+          # warning (exit code 0), not as the error (exit code 2) it used to become.
+          rc=0
+          ./counit -c phpunit.xml.dist --log-junit /tmp/late-warning.xml tests/regression/LateWarningTest.php > /tmp/late-warning.log 2> /tmp/late-warning.err || rc=$?
+          cat /tmp/late-warning.log /tmp/late-warning.err
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 2, Warnings: 2.' /tmp/late-warning.log
+          grep -qF 'deliberate PHPUnit warning after the yield' /tmp/late-warning.log
+          if grep -qF 'already been reported as passed' /tmp/late-warning.err; then exit 1; fi
+          php -r '
+              $d = new DOMDocument();
+              $top = $d->load("/tmp/late-warning.xml") ? $d->getElementsByTagName("testsuite")->item(0) : null;
+              exit((int) !(
+                  $top !== null
+                  && $d->getElementsByTagName("warning")->length === 2
+                  && $d->getElementsByTagName("error")->length === 0
+                  // Early PHPUnit 8 releases count a warning among the failures.
+                  && ($top->hasAttribute("warnings") ? $top->getAttribute("warnings") === "2" : $top->getAttribute("failures") === "2")
+                  && $top->getAttribute("errors") === "0"
+              ));
+          '
 
       - name: Test Depends Failure Semantics
         # A producer failing only after a yield used to be recorded as passed at that yield: its
