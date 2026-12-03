@@ -10,9 +10,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phpunit: ["~8.0.0", "~8.0", "~9.0.0", "~9.0"]
+        # Every supported Swoole release series, each on the newest PHP release its Docker image
+        # (phpswoole/swoole) is published for; Swoole 4.8 is the only series for PHP 7.
+        env:
+          - {phpunit: "~8.0.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~8.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~9.0.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~9.0", php: "7.4", swoole: "4.8"}
+          # The PHPUnit 8.0.x and 9.0.x floor releases do not support PHP 8.
+          - {phpunit: "~8.0", php: "8.3", swoole: "5.1"}
+          - {phpunit: "~9.0", php: "8.3", swoole: "5.1"}
+          - {phpunit: "~8.0", php: "8.4", swoole: "6.1"}
+          - {phpunit: "~9.0", php: "8.4", swoole: "6.1"}
+          - {phpunit: "~8.0", php: "8.5", swoole: "6.2"}
+          - {phpunit: "~9.0", php: "8.5", swoole: "6.2"}
+          - {phpunit: "~8.0", php: "8.5", swoole: "6.3"}
+          - {phpunit: "~9.0", php: "8.5", swoole: "6.3"}
 
-    name: Run Tests With PHPUnit ${{ matrix.phpunit }}
+    name: Run Tests With PHPUnit ${{ matrix.env.phpunit }} and Swoole ${{ matrix.env.swoole }} on PHP ${{ matrix.env.php }}
 
     steps:
       - name: Checkout
@@ -20,6 +35,10 @@ jobs:
 
       - name: Start Docker Containers
         uses: hoverkraft-tech/compose-action@v3
+        env:
+          # Build arguments of the "php" and "swoole" images; see docker-compose.yml.
+          PHP_VERSION: ${{ matrix.env.php }}
+          SWOOLE_VERSION: ${{ matrix.env.swoole }}
 
       - name: Install Dependencies
         run: |
@@ -31,8 +50,11 @@ jobs:
           # 8.0.x / 9.0.x release has one); the matrix tests these floor releases regardless. Older
           # Composer lacks the setting, hence "|| true".
           docker compose exec -T swoole composer config policy.advisories.block false || true
-          docker compose exec -T swoole composer require "phpunit/phpunit=${{ matrix.phpunit }}" -W -nq --no-progress
+          docker compose exec -T swoole composer require "phpunit/phpunit=${{ matrix.env.phpunit }}" -W -nq --no-progress
           docker compose exec -T swoole ./vendor/bin/phpunit --version # Check current version of PHPUnit.
+          # The images must be the ones the matrix names, not the defaults.
+          docker compose exec -T php php -r 'echo PHP_VERSION, PHP_EOL; exit(strpos(PHP_VERSION, "${{ matrix.env.php }}.") === 0 ? 0 : 1);'
+          docker compose exec -T swoole php -r 'echo PHP_VERSION, " ", SWOOLE_VERSION, PHP_EOL; exit(strpos(PHP_VERSION, "${{ matrix.env.php }}.") === 0 && strpos(SWOOLE_VERSION, "${{ matrix.env.swoole }}.") === 0 ? 0 : 1);'
 
       - name: Run Unit Tests
         run: |

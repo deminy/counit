@@ -2,6 +2,8 @@ services:
   php:
     build:
       context: ./dockerfiles/php
+      args:
+        PHP_VERSION: ${PHP_VERSION:-7.4}
     tty: true
     links:
       - mysql
@@ -12,6 +14,9 @@ services:
   swoole:
     build:
       context: ./dockerfiles/swoole
+      args:
+        PHP_VERSION: ${PHP_VERSION:-7.4}
+        SWOOLE_VERSION: ${SWOOLE_VERSION:-4.8}
     tty: true
     links:
       - mysql

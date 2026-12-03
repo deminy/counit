@@ -110,7 +110,7 @@ and is back-ported here where it applies.
   * **The automatic approach (default choice — start here)**: Use class [_Deminy\Counit\TestCase_](https://github.com/deminy/counit/blob/0.x/src/TestCase.php) instead of _PHPUnit\Framework\TestCase_ as the base class; every test method is then wrapped in a coroutine automatically.
   * **The manual approach**: only needed when a test class can't extend _Deminy\Counit\TestCase_ — most commonly because it already extends something else (a framework's own base class, or your project's shared internal one) and PHP only allows one parent. Wrap the specific test method's body in [_Deminy\Counit\Counit::create()_](https://github.com/deminy/counit/blob/0.x/src/Counit.php), and use [_Deminy\Counit\Counit::sleep()_](https://github.com/deminy/counit/blob/0.x/src/Counit.php) instead of the PHP function _sleep()_ — no change to the class's `extends` clause required.
 * Use the binary executable _./vendor/bin/counit_ instead of _./vendor/bin/phpunit_ when running unit tests.
-* Have the Swoole extension installed. If not installed, _counit_ will work exactly same as _PHPUnit_ (in blocking mode).
+* Have the Swoole extension installed. If not installed, _counit_ will work exactly same as _PHPUnit_ (in blocking mode). Swoole 4.8 (the series for PHP 7), 5.1, 6.1, 6.2 and 6.3 are supported and tested.
 * **Register PHPUnit extension [_Deminy\Counit\CounitExtension_](https://github.com/deminy/counit/blob/0.x/src/CounitExtension.php) in your _phpunit.xml_ / _phpunit.xml.dist_.** See [Register the PHPUnit extension](#register-the-phpunit-extension) below; this package's own [phpunit.xml.dist](https://github.com/deminy/counit/blob/0.x/phpunit.xml.dist) registers it too.
 
 <a id="register-the-phpunit-extension"></a>

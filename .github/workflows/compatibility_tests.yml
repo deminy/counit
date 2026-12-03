@@ -10,35 +10,65 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Each PHP version with the newest Swoole release series published for it: every
+        # supported series is covered (6.2 through the "include" entries below). A new series can
+        # change coroutine behavior counit relies on: Swoole 6.3 gave every coroutine its own
+        # error_reporting() level.
         env:
           # PHP 7.2 is this branch's floor (and lacks functions newer PHP has, e.g. hrtime());
           # PHP 8.5 its newest (where e.g. ReflectionProperty::setAccessible() is deprecated).
-          - {phpunit: "~8.0", php: "7.2"}
-          - {phpunit: "~8.0.0", php: "7.4"}
-          - {phpunit: "~8.0", php: "7.4"}
-          - {phpunit: "~8.0", php: "8.5"}
-          - {phpunit: "~9.0.0", php: "7.4"}
-          - {phpunit: "~9.0", php: "7.4"}
-          - {phpunit: "~9.0", php: "8.5"}
-        extensions:
-          - swoole-stable
-          - ""
+          - {phpunit: "~8.0", php: "7.2", swoole: "4.8"}
+          - {phpunit: "~8.0.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~8.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~9.0.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~9.0", php: "7.4", swoole: "4.8"}
+          - {phpunit: "~8.0", php: "8.3", swoole: "5.1"}
+          - {phpunit: "~9.0", php: "8.3", swoole: "5.1"}
+          - {phpunit: "~8.0", php: "8.4", swoole: "6.1"}
+          - {phpunit: "~9.0", php: "8.4", swoole: "6.1"}
+          - {phpunit: "~8.0", php: "8.5", swoole: "6.3"}
+          - {phpunit: "~9.0", php: "8.5", swoole: "6.3"}
+        # With the Swoole extension, and without it.
+        with-swoole: [true, false]
+        include:
+          - {env: {phpunit: "~8.0", php: "8.5", swoole: "6.2"}, with-swoole: true}
+          - {env: {phpunit: "~9.0", php: "8.5", swoole: "6.2"}, with-swoole: true}
 
-    name: PHPUnit ${{ matrix.env.phpunit }} on PHP ${{ matrix.env.php }}${{ matrix.extensions && ' with Swoole' || '' }}
+    name: PHPUnit ${{ matrix.env.phpunit }} on PHP ${{ matrix.env.php }}${{ matrix.with-swoole && format(' with Swoole {0}', matrix.env.swoole) || '' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Resolve Swoole Version
+        # setup-php installs an exact release only, so the newest stable release of the matrix's
+        # series is looked up on PECL. Without Swoole the output stays empty.
+        id: swoole
+        run: |
+          set -o pipefail
+          if [ "${{ matrix.with-swoole }}" = "true" ]; then
+            version=$(curl -fsSL --retry 3 https://pecl.php.net/rest/r/swoole/allreleases.xml \
+              | grep -oE '<v>[0-9.]+</v><s>stable</s>' | grep -oE '[0-9]+(\.[0-9]+)+' \
+              | grep -E '^${{ matrix.env.swoole }}\.[0-9]+$' | sort -V | tail -n 1)
+            test -n "$version"
+            echo "extension=swoole-$version" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.env.php }}
           tools: composer:v2
-          extensions: ${{ matrix.extensions }}
+          extensions: ${{ steps.swoole.outputs.extension }}
           # pcov powers the aggregate-coverage step below; it collects nothing unless a run
           # requests coverage, so every other step is unaffected.
           coverage: pcov
+
+      - name: Check Swoole Version
+        # A build that fails, or a release of another series, must not pass for the matrix's.
+        if: matrix.with-swoole
+        run: |
+          php -r 'echo SWOOLE_VERSION, PHP_EOL; exit(strpos(SWOOLE_VERSION, "${{ matrix.env.swoole }}.") === 0 ? 0 : 1);'
 
       - name: Install Dependencies
         # Requiring the matrix version explicitly: a plain install (there is no committed lock file)
