@@ -203,7 +203,9 @@ feature's name; qualifiers belong in the verdict cells.
 Docker Compose (`docker-compose.yml`) starts five containers: `php` (no Swoole; blocking baseline), `swoole`, `mysql`,
 `redis` and `web` (`deminy/delayed-http-response:1.0.0`, serving `http://web/sleep/:seconds` for the CURL tests). The
 `php`/`swoole` images are built locally from `dockerfiles/` with the build args `PHP_VERSION` and `SWOOLE_VERSION`
-(defaults: PHP 8.5 and Swoole 6.2 on `master`; PHP 7.4 and Swoole 4.8 on `0.x`).
+(defaults: PHP 8.5 and Swoole 6.3 on `master`; PHP 7.4 and Swoole 4.8 on `0.x`). Compose passes both on from the
+environment, e.g. `PHP_VERSION=8.4 SWOOLE_VERSION=6.1 docker compose up -d --build`; the pair must exist as a
+`phpswoole/swoole:<swoole>-php<php>-alpine` image.
 
 ```bash
 docker compose up -d --build
@@ -236,7 +238,7 @@ Expected results (blocking and counit + Swoole, unless noted):
 | Suite | `master` | `0.x` |
 |---|---|---|
 | `automatic` | `OK (16 tests, 24 assertions)` | `OK (16 tests, 24 assertions)` |
-| `compatibility` | `OK (67 tests, 90 assertions)` | `OK (51 tests, 68 assertions)` |
+| `compatibility` | `OK (71 tests, 94 assertions)` | `OK (55 tests, 72 assertions)` |
 | `manual`, blocking | `Tests: 38, Assertions: 62, Skipped: 2.` | same as `master` |
 | `manual`, counit + Swoole | `Tests: 38, Assertions: 64, Skipped: 1.` | same as `master` |
 
@@ -251,10 +253,10 @@ budget timeouts accordingly.
 
 PHPStan `^2.0` at level 9 over `src/` and `tests/` (`phpstan.neon.dist`). It needs the `swoole` extension loaded and
 reports differently across PHP versions, so run it on the PHP and Swoole versions CI uses — PHP 8.4 with the latest
-Swoole (6.2 at the time of writing) on `master`, PHP 8.1 with Swoole 5.1 on `0.x` — after `composer install`:
+Swoole (6.3 at the time of writing) on `master`, PHP 8.1 with Swoole 5.1 on `0.x` — after `composer install`:
 
 ```bash
-IMAGE=phpswoole/swoole:6.2-php8.4-alpine   # on 0.x: phpswoole/swoole:5.1-php8.1-alpine
+IMAGE=phpswoole/swoole:6.3-php8.4-alpine   # on 0.x: phpswoole/swoole:5.1-php8.1-alpine
 docker run --rm -v "$(pwd):/app" -w /app "$IMAGE" sh -c \
   'composer global require phpstan/phpstan=^2.0 -nq --no-progress &&
    "$(composer global config bin-dir --absolute)/phpstan" analyse --no-progress --memory-limit 2G'
@@ -275,12 +277,23 @@ Docblocks must not contain the literal `*/` — e.g. writing `--stop-on-*/--repe
 ## CI workflows (`.github/workflows/`)
 
 - `unit_tests.yml` — Docker Compose based; both approaches under plain PHPUnit and under counit, with and without
-  Swoole. PHPUnit ~12.5.24, ~13.0.0 and ~13.0 on `master`; ~8.0.0, ~8.0, ~9.0.0 and ~9.0 on `0.x`.
+  Swoole. PHPUnit ~12.5.24, ~13.0.0 and ~13.0 on `master`; ~8.0.0, ~8.0, ~9.0.0 and ~9.0 on `0.x`. Each runs with
+  every supported Swoole series, on the newest PHP its `phpswoole/swoole` image is published for (see below).
 - `compatibility_tests.yml` — the `compatibility` suite plus the `tests/regression/` steps on GitHub-hosted runners,
   with and without Swoole (job names say which). On `master`: PHPUnit 12.5.24 and ~12.5.24 on PHP 8.3, ~13.0.0 and
   ~13.0 on PHP 8.4. On `0.x`: PHPUnit ~8.0.0, ~8.0, ~9.0.0 and ~9.0 on PHP 7.4, plus ~8.0 on PHP 7.2 (the floor) and
-  ~8.0 and ~9.0 on PHP 8.5 (the newest). PHP 7.2 lacks functions such as `hrtime()`, and PHP 8.5 deprecates
-  `ReflectionProperty::setAccessible()` (call it only under `PHP_VERSION_ID < 80100`), so syntax checks alone miss both.
+  ~8.0 and ~9.0 on PHP 8.3, 8.4 and 8.5 (the newest). PHP 7.2 lacks functions such as `hrtime()`, and PHP 8.5
+  deprecates `ReflectionProperty::setAccessible()` (call it only under `PHP_VERSION_ID < 80100`), so syntax checks
+  alone miss both.
+- Both test workflows cover every supported Swoole release series, not just the newest: 6.3, 6.2, 6.1 and 5.1, plus
+  4.8 on `0.x` (the only series for PHP 7). A new series can change coroutine behavior counit relies on -- Swoole 6.3
+  gave every coroutine its own `error_reporting()` level, so counit hands the creator's level to each coroutine it
+  starts -- and "the newest stable release" alone stops testing the older series the day a new one ships. Swoole 5.1
+  does not support PHP 8.4, so `master` pairs it with PHPUnit 12.5 only; the PHPUnit 8.0.x/9.0.x floor releases do not
+  support PHP 8, so `0.x` tests them with Swoole 4.8 only. The compatibility workflow looks the newest stable release
+  of a series up on PECL (setup-php installs exact releases only); both workflows check that the loaded Swoole
+  version is of the series the job names. When a new Swoole series is released, add it to both workflows on both
+  branches.
 - `static_analysis.yml` — PHPStan, on PHP 8.4 (`master`) or 8.1 (`0.x`).
 - `coding_style_checks.yml` — php-cs-fixer, as above.
 - `syntax_checks.yml` — `phplint` on PHP 8.3–8.5 (`master`) or 7.2–8.3 (`0.x`).
