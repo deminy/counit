@@ -90,6 +90,7 @@ final class LateFailures
         $failure = $registeredFailure || self::isAssertionLevel($throwable);
 
         self::$seenTests[$test->id()] = true;
+        NotSuccessfulHook::record($test->id(), $registeredFailure ? null : $throwable);
         self::$pending[$key]          = ['test' => $test, 'throwable' => $throwable, 'failure' => $failure];
         self::$forReport[]            = ['test' => $test, 'throwable' => $throwable, 'failure' => $failure];
     }

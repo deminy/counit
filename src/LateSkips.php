@@ -71,6 +71,7 @@ final class LateSkips
         if ($test !== null && !isset(self::$pending[$test->id()])) {
             self::$pending[$test->id()] = ['test' => $test, 'key' => $key, 'throwable' => $throwable];
             self::$forReport[]          = ['test' => $test, 'throwable' => $throwable];
+            NotSuccessfulHook::record($test->id(), $throwable);
         }
     }
 

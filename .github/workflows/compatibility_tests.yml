@@ -663,6 +663,43 @@ jobs:
             grep -qF 'This test did not perform any assertions' /tmp/useless.log
           fi
 
+      - name: Test onNotSuccessfulTest() Hook
+        # PHPUnit calls onNotSuccessfulTest() once for every test that fails, errors, skips or
+        # goes incomplete (not for an exception of a registered failure type). A verdict reached
+        # only after the test's first yield is replayed as an event, so the hook used to be
+        # skipped for exactly those tests; counit now calls it inside the test's coroutine (see
+        # NotSuccessfulHook). The fixtures' hook writes one line per call to STDERR; the same
+        # lines are expected with and without Swoole, each once -- a verdict before the first
+        # yield and a joined test's (the exception expectation) stay native.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/OnNotSuccessfulHookTest.php > /tmp/hook.log 2> /tmp/hook.err || rc=$?
+          cat /tmp/hook.log /tmp/hook.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 11, Assertions: 11, Errors: 2, Failures: 5, Skipped: 1, Incomplete: 1.' /tmp/hook.log
+          cat /tmp/hook.log /tmp/hook.err | grep -o 'onNotSuccessfulTest(.*' | sort > /tmp/hook.calls
+          printf '%s\n' \
+            'onNotSuccessfulTest(testDataSetFailsAfterYield with data set "failing"): PHPUnit\Framework\AssertionFailedError' \
+            'onNotSuccessfulTest(testErrorsAfterYield): RuntimeException' \
+            'onNotSuccessfulTest(testFailsAfterYield): PHPUnit\Framework\AssertionFailedError' \
+            'onNotSuccessfulTest(testFailsBeforeYield): PHPUnit\Framework\AssertionFailedError' \
+            'onNotSuccessfulTest(testIncompleteAfterYield): PHPUnit\Framework\IncompleteTestError' \
+            'onNotSuccessfulTest(testSkipsAfterYield): PHPUnit\Framework\SkippedWithMessageException' \
+            'onNotSuccessfulTest(testTearDownErrorsAfterYield): RuntimeException' \
+            'onNotSuccessfulTest(testUnexpectedExceptionAfterYield): PHPUnit\Framework\ExpectationFailedException' \
+            | diff - /tmp/hook.calls
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/OnNotSuccessfulHookManualTest.php > /tmp/hook.log 2> /tmp/hook.err || rc=$?
+          cat /tmp/hook.log /tmp/hook.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 4, Assertions: 4, Errors: 1, Failures: 1, Skipped: 1.' /tmp/hook.log
+          cat /tmp/hook.log /tmp/hook.err | grep -o 'onNotSuccessfulTest(.*' | sort > /tmp/hook.calls
+          printf '%s\n' \
+            'onNotSuccessfulTest(testBodyFailsAfterYield): PHPUnit\Framework\AssertionFailedError' \
+            'onNotSuccessfulTest(testBodySkipsAfterYield): PHPUnit\Framework\SkippedWithMessageException' \
+            'onNotSuccessfulTest(testCleanupErrorsAfterYield): RuntimeException' \
+            | diff - /tmp/hook.calls
+
       - name: Test Error/Exception Handler Isolation
         # PHPUnit snapshots the error/exception handler stacks at the top of runBare() and
         # compares/restores them at its bottom -- under counit, the body's first yield --

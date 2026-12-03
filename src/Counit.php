@@ -261,6 +261,12 @@ class Counit
                         }
                     }
 
+                    // A verdict PHPUnit no longer waits for never reaches the test's
+                    // onNotSuccessfulTest(); see NotSuccessfulHook.
+                    if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
+                        NotSuccessfulHook::invoke($caller);
+                    }
+
                     // Recorded last, once everything that can still count assertions on the test
                     // object -- the body, cleanup hooks, deferred callbacks -- has run; see
                     // $finalAssertionCounts.
