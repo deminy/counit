@@ -1,3 +1,4 @@
+/.claude                export-ignore
 /.github                export-ignore
 /CLAUDE.md              export-ignore
 /dockerfiles            export-ignore
