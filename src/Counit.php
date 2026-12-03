@@ -338,6 +338,10 @@ class Counit
             // is called inside the body, so the expectation only exists once the body has run to
             // its first yield. No assertion credit is applied on this path -- the expectation
             // verification counts its own assertions natively, before PHPUnit reads the count.
+            // A test that expects a user deprecation or an error_log() call
+            // (expectUserDeprecationMessage(), expectErrorLog()) joins for the same reason:
+            // PHPUnit verifies both right after invokeTestMethod() returns, so only a finished
+            // body can have triggered what is expected. See DiagnosticExpectations.
             // A run with --enforce-time-limit active joins EVERY create() call -- test bodies and
             // nested calls alike: PHPUnit times a limited test by wrapping runBare() in a
             // pcntl_alarm() guard, so the body must have truly finished before runBare() returns,
@@ -392,6 +396,7 @@ class Counit
                 || VerdictSequencing::activeForRun()
                 || ($caller instanceof TestCase
                     && (ExceptionExpectations::isRegisteredFor($caller)
+                        || DiagnosticExpectations::isRegisteredFor($caller)
                         || $caller->expectsOutput()
                         || VerdictSequencing::iteratesTest($caller)
                         || GlobalState::isBackedUp($caller::class, $caller->name())

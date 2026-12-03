@@ -401,6 +401,33 @@ jobs:
           # ... and nothing may surface as a deferred end-of-run failure.
           if grep -qF 'already been reported as passed' /tmp/exception-fail.err; then exit 1; fi
 
+      - name: Test Deprecation And Error-Log Expectations
+        # expectUserDeprecationMessage(), expectUserDeprecationMessageMatches() and expectErrorLog()
+        # are verified as soon as invokeTestMethod() returns -- the body's first yield -- so a
+        # deprecation triggered or a line logged only after a sleep used to fail the test with
+        # "was not triggered" / "error_log() was not called". counit joins the coroutine of a test
+        # that has such an expectation registered at its first yield (see DiagnosticExpectations),
+        # in both approaches: the fixtures' two never-met expectations are the only failures.
+        # Identical with and without Swoole.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/DiagnosticExpectationTest.php > /tmp/diag-expect.log 2> /tmp/diag-expect.err || rc=$?
+          cat /tmp/diag-expect.log /tmp/diag-expect.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 10, Assertions: 12, Failures: 2.' /tmp/diag-expect.log
+          grep -qF 'Expected deprecation with message "deprecation that is never triggered" was not triggered' /tmp/diag-expect.log
+          grep -qF 'error_log() was not called' /tmp/diag-expect.log
+          # The expected log lines stay in PHPUnit's capture, and no fallback is announced.
+          if grep -qF 'log line' /tmp/diag-expect.err; then exit 1; fi
+          if grep -qF 'counit notice' /tmp/diag-expect.err; then exit 1; fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/DiagnosticExpectationManualTest.php > /tmp/diag-expect.log 2> /tmp/diag-expect.err || rc=$?
+          cat /tmp/diag-expect.log /tmp/diag-expect.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 4, Assertions: 6, Failures: 2.' /tmp/diag-expect.log
+          if grep -qF 'log line' /tmp/diag-expect.err; then exit 1; fi
+          if grep -qF 'counit notice' /tmp/diag-expect.err; then exit 1; fi
+
       - name: Test Time Limit Enforcement
         # --enforce-time-limit used to measure only up to a test's first yield under Swoole (an
         # over-limit test simply passed), and the SIGALRM php-invoker arms could outlive a joined
