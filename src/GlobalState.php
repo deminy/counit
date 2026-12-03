@@ -66,6 +66,13 @@ final class GlobalState
     private static $backupStaticAttributes;
 
     /**
+     * PHPUnit's TestCase::$runTestInSeparateProcess and ::$runClassInSeparateProcess.
+     *
+     * @var \ReflectionProperty[]
+     */
+    private static $isolationFlags = [];
+
+    /**
      * @var bool
      */
     private static $resolved = false;
@@ -73,8 +80,16 @@ final class GlobalState
     /**
      * Whether PHPUnit brackets this test with a global-state snapshot -- i.e. whether the barrier
      * and the join apply. Mirrors the guard of TestCase::snapshotGlobalState(): the snapshot is
-     * taken when either resolved flag is true (a process-isolated test is skipped there too, but
-     * such a test never reaches counit's coroutine seams in the first place).
+     * taken when either resolved flag is true.
+     *
+     * A test PHPUnit runs in a separate process is never "backed up" here: its snapshot is taken
+     * and restored in the child, so neither piece is needed in the parent -- and the barrier
+     * would be harmful there. PHPUnit starts an isolated test through a path that neither resets
+     * nor harvests the static assertion counter (see Attribution::$windowStart), so the
+     * assertions the drained coroutines perform during the barrier would sit in no counting
+     * window and be wiped by the next test's reset: they silently vanished from the run's total
+     * (3 assertions reported where blocking mode reports 5, for one in-flight test). With
+     * --process-isolation no test body runs in the parent at all, so nothing is lost by skipping.
      */
     public static function isBackedUp(BaseTestCase $test): bool
     {
@@ -83,6 +98,10 @@ final class GlobalState
         }
 
         try {
+            if (self::isIsolated($test)) {
+                return false;
+            }
+
             return (self::$backupGlobals !== null && self::$backupGlobals->getValue($test) === true)
                 || (self::$backupStaticAttributes !== null && self::$backupStaticAttributes->getValue($test) === true);
         } catch (\Throwable $e) {
@@ -90,9 +109,45 @@ final class GlobalState
         }
     }
 
+    /**
+     * Whether PHPUnit runs this test in a child process: the two flags TestSuite/TestBuilder set
+     * from the runInSeparateProcess / runTestsInSeparateProcesses annotations and
+     * --process-isolation, which TestCase::run() reads to make that very decision. Inside the
+     * child (isInIsolation()) the test runs in-process, but that process never is
+     * coroutine-friendly. An unreadable flag answers "not isolated", which keeps the barrier.
+     */
+    private static function isIsolated(BaseTestCase $test): bool
+    {
+        if ($test->isInIsolation()) {
+            return false;
+        }
+
+        foreach (self::$isolationFlags as $property) {
+            if ($property->getValue($test) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function resolve(): void
     {
         self::$resolved = true;
+
+        foreach (['runTestInSeparateProcess', 'runClassInSeparateProcess'] as $name) {
+            try {
+                // Declared on PHPUnit's TestCase (the second one privately), hence reflected
+                // there rather than on the test's own class.
+                $property = new \ReflectionProperty(BaseTestCase::class, $name);
+                if (PHP_VERSION_ID < 80100) {
+                    $property->setAccessible(true);
+                }
+                self::$isolationFlags[] = $property;
+            } catch (\Throwable $e) {
+                Helper::notice('global-state-isolation', 'could not read whether a test runs in a separate process (PHPUnit\'s internals have changed); assertions other tests perform while a process-isolated test with @backupGlobals / @backupStaticAttributes starts may be missing from the reported total.');
+            }
+        }
 
         foreach (['backupGlobals', 'backupStaticAttributes'] as $name) {
             try {
