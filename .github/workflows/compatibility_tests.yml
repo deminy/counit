@@ -51,6 +51,7 @@ jobs:
               | grep -oE '<v>[0-9.]+</v><s>stable</s>' | grep -oE '[0-9]+(\.[0-9]+)+' \
               | grep -E '^${{ matrix.swoole }}\.[0-9]+$' | sort -V | tail -n 1)
             test -n "$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
             echo "extension=swoole-$version" >> "$GITHUB_OUTPUT"
           fi
 
@@ -63,6 +64,31 @@ jobs:
           # pcov powers the aggregate-coverage step below; it collects nothing unless a run
           # requests coverage, so every other step is unaffected.
           coverage: pcov
+
+      - name: Build Swoole From PECL If Needed
+        # For some PHP versions setup-php installs a packaged Swoole release of its own (6.2.x on
+        # PHP 8.3), whatever release is asked for. The release the job names is then built from
+        # its PECL source, over the packaged extension.
+        if: matrix.swoole != ''
+        run: |
+          set -eo pipefail
+          version="${{ steps.swoole.outputs.version }}"
+          if php -r 'exit(extension_loaded("swoole") && SWOOLE_VERSION === $argv[1] ? 0 : 1);' "$version"; then
+            exit 0
+          fi
+          php_version=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
+          if ! command -v "phpize$php_version" > /dev/null; then
+            sudo apt-get install -y -q "php$php_version-dev"
+          fi
+          curl -fsSL --retry 3 "https://pecl.php.net/get/swoole-$version.tgz" | tar -xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/swoole-$version"
+          "phpize$php_version"
+          ./configure --with-php-config="php-config$php_version" > /dev/null
+          make -j"$(nproc)" > /dev/null
+          sudo make install
+          if ! php -m | grep -qix swoole; then
+            echo "extension=swoole.so" | sudo tee "$(php -r 'echo PHP_CONFIG_FILE_SCAN_DIR;')/99-swoole.ini"
+          fi
 
       - name: Check Swoole Version
         # A build that fails, or a release of another series, must not pass for the matrix's.
