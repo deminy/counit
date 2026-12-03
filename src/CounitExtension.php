@@ -132,6 +132,9 @@ final class CounitExtension implements Extension
         VerdictSequencing::initialize($configuration);
 
         if (Helper::isCoroutineFriendly()) {
+            // First, so that its subscribers are notified ahead of the TestDox collector's.
+            TestDoxCorrector::register($configuration, $facade);
+
             if (TimeLimit::enforcedForRun()) {
                 TimeLimit::announceSerializedRun();
             }
@@ -251,6 +254,7 @@ final class CounitExtension implements Extension
                 {
                     UselessTests::markFlagged($event->test()->id(), $event->message());
                     HandlerIsolation::markFlagged($event->test()->id(), $event->message());
+                    SurplusRiskyVerdicts::markFlagged($event->test()->id(), $event->message());
                 }
             });
             $facade->registerSubscriber(new class implements TestErroredSubscriber {
@@ -346,6 +350,9 @@ final class CounitExtension implements Extension
                     // per-test code-coverage window, so a coverage window of its own is opened
                     // around it -- without one, every post-yield line silently vanishes from the
                     // aggregate report. See Coverage.
+                    // From here on a test's diagnostics and verdicts arrive after its row of the
+                    // TestDox result was recorded; TestDoxCorrector routes them to that row.
+                    TestDoxCorrector::begin();
                     Diagnostics::suspended();
                     Coverage::startDrainWindow();
                     while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
@@ -395,6 +402,11 @@ final class CounitExtension implements Extension
                     LateFailures::emitDeferred();
                     UselessTests::emitDeferred();
                     HandlerIsolation::emitDeferred();
+                    TestDoxCorrector::finish();
+
+                    // The late verdicts above exempt their tests from risky checks PHPUnit made
+                    // at the first yield; see SurplusRiskyVerdicts.
+                    SurplusRiskyVerdicts::withdraw();
 
                     JunitXmlCorrector::correct();
 

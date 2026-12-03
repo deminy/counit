@@ -663,6 +663,54 @@ jobs:
             grep -qF 'This test did not perform any assertions' /tmp/useless.log
           fi
 
+      - name: Test Surplus Risky Verdicts
+        # PHPUnit skips two risky checks for a test that did not pass: "does not define a code
+        # coverage target" (requireCoverageMetadata) for a failed, errored, skipped, incomplete
+        # or assertion-less test, and "did not perform any assertions" for an errored, skipped
+        # or incomplete one. Under counit both checks run at the test's first yield, when the
+        # test still looks passed, so a test reaching such a verdict only afterwards used to be
+        # flagged as well (every test of these fixtures). The surplus verdicts are
+        # withdrawn at the end of the run (see SurplusRiskyVerdicts): summary, listing and the
+        # --fail-on-risky exit code are identical with and without Swoole.
+        run: |
+          rc=0
+          ./counit -c tests/regression/support/require-coverage-metadata.xml tests/regression/CoverageTargetTest.php > /tmp/surplus-risky.log 2> /tmp/surplus-risky.err || rc=$?
+          cat /tmp/surplus-risky.log /tmp/surplus-risky.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 7, Assertions: 5, Errors: 1, Failures: 1, Skipped: 1, Incomplete: 1, Risky: 3.' /tmp/surplus-risky.log
+          test "$(grep -cF 'This test does not define a code coverage target but is expected to do so' /tmp/surplus-risky.log)" -eq 2
+          test "$(grep -cF 'This test did not perform any assertions' /tmp/surplus-risky.log)" -eq 1
+          # A test that is merely skipped after its first yield must not fail a --fail-on-risky run.
+          ./counit -c tests/regression/support/require-coverage-metadata.xml --fail-on-risky --filter 'testSkipsAfterYield|testIncompleteAfterYield' tests/regression/CoverageTargetTest.php > /tmp/surplus-risky.log 2>&1
+          cat /tmp/surplus-risky.log
+          grep -qF 'Tests: 2, Assertions: 0, Skipped: 1, Incomplete: 1.' /tmp/surplus-risky.log
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/SurplusRiskyVerdictManualTest.php > /tmp/surplus-risky.log 2> /tmp/surplus-risky.err || rc=$?
+          cat /tmp/surplus-risky.log /tmp/surplus-risky.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 5, Assertions: 1, Errors: 1, Failures: 1, Skipped: 1, Incomplete: 1, Risky: 1.' /tmp/surplus-risky.log
+          grep -qF 'SurplusRiskyVerdictManualTest::testPerformsNoAssertions' /tmp/surplus-risky.log
+          # Before 12.5.43 / 13.4.6 PHPUnit does not treat an exception of a registered failure
+          # type as a failure in either risky check: such a test keeps its verdict there (the test
+          # with an assertion for its missing coverage target, the two others for performing no
+          # assertions), and no verdict may be withdrawn from it. Derived from PHPUnit's version
+          # on its own; a development build counts as its branch's newest code.
+          phpunitVersion=$(./vendor/bin/phpunit --version | head -n 1 | cut -d ' ' -f 2)
+          [[ "$phpunitVersion" =~ ^[0-9]+\.[0-9]+ ]] || { echo "Cannot parse PHPUnit's version: '$phpunitVersion'"; exit 1; }
+          registeredFailureRisky=$(php -r '
+              $v = $argv[1];
+              $s = implode(".", array_slice(explode(".", preg_replace("/-.*/", "", $v)), 0, 2));
+              $newest = preg_match("/^\\d+\\.\\d+\\.\\d+/", $v) !== 1;
+              if (version_compare($s, "13.4", ">")) { echo ""; exit; }
+              $t = ["13.4" => "13.4.6", "12.5" => "12.5.43"][$s] ?? null;
+              echo ($t !== null && ($newest || version_compare($v, $t, ">="))) ? "" : ", Risky: 3";
+          ' "$phpunitVersion")
+          rc=0
+          ./counit -c tests/regression/support/require-coverage-metadata.xml tests/regression/RegisteredFailureTypeTest.php > /tmp/surplus-risky.log 2> /tmp/surplus-risky.err || rc=$?
+          cat /tmp/surplus-risky.log /tmp/surplus-risky.err
+          test "$rc" -eq 1
+          grep -qF "Tests: 3, Assertions: 1, Failures: 3${registeredFailureRisky}." /tmp/surplus-risky.log
+
       - name: Test onNotSuccessfulTest() Hook
         # PHPUnit calls onNotSuccessfulTest() once for every test that fails, errors, skips or
         # goes incomplete (not for an exception of a registered failure type). A verdict reached
@@ -1072,6 +1120,76 @@ jobs:
               ));
           '
 
+      - name: Test TestDox Output Of Late Verdicts
+        # PHPUnit's TestDox collector records a test's row when the test finishes -- under counit,
+        # at its first yield -- so a verdict replayed after the drain used to leave the row's
+        # check mark in place (a failure, a risky verdict) or to add a second row next to it (an
+        # error; a skip or an incomplete as of PHPUnit 12.5.43 / 13.4.6), and a diagnostic
+        # triggered during the drain marked no row at all. TestDoxCorrector routes each of them
+        # to the row the test already has. The rows are identical with and without Swoole.
+        run: |
+          rows() { grep -E '^ (✔|✘|↩|∅|⚠) ' "$1"; }
+
+          rc=0
+          ./counit -c phpunit.xml.dist --colors=never --testdox --testdox-text /tmp/testdox.txt tests/regression/LateFailureTest.php > /tmp/testdox.log 2> /tmp/testdox.err || rc=$?
+          cat /tmp/testdox.log /tmp/testdox.err
+          test "$rc" -eq 2
+          if grep -qF 'counit notice:' /tmp/testdox.err; then exit 1; fi
+          printf '%s\n' \
+            ' ✔ Passes after yield' \
+            ' ✘ Fails after yield' \
+            ' ✘ Errors after yield' \
+            ' ✔ Data set fails after yield with data set "passing set"' \
+            ' ✘ Data set fails after yield with data set "failing set"' > /tmp/testdox.expected
+          rows /tmp/testdox.log | diff /tmp/testdox.expected -
+          printf '%s\n' \
+            'Late Failure (Deminy\Counit\Tests\LateFailure)' \
+            ' [x] Passes after yield' \
+            ' [ ] Fails after yield' \
+            ' [ ] Errors after yield' \
+            ' [x] Data set fails after yield with data set "passing set"' \
+            ' [ ] Data set fails after yield with data set "failing set"' \
+            '' > /tmp/testdox.expected
+          diff /tmp/testdox.expected /tmp/testdox.txt
+
+          ./counit -c phpunit.xml.dist --colors=never --testdox tests/regression/LateSkipTest.php > /tmp/testdox.log 2> /dev/null
+          cat /tmp/testdox.log
+          printf '%s\n' \
+            ' ↩ Skipped before yield' \
+            ' ↩ Skipped after yield' \
+            ' ∅ Incomplete after yield' > /tmp/testdox.expected
+          rows /tmp/testdox.log | diff /tmp/testdox.expected -
+
+          ./counit -c phpunit.xml.dist --colors=never --testdox tests/regression/UselessTestTest.php > /tmp/testdox.log 2> /dev/null
+          cat /tmp/testdox.log
+          grep -qF ' ⚠ No assertions after yield' /tmp/testdox.log
+
+          # A row recorded as risky at the first yield for a verdict counit withdraws at the end
+          # of the run (see SurplusRiskyVerdicts) must not keep its warning sign: a skip or an
+          # incomplete does not outrank "risky" in PHPUnit's collector.
+          ./counit -c tests/regression/support/require-coverage-metadata.xml --colors=never --testdox tests/regression/CoverageTargetTest.php > /tmp/testdox.log 2> /dev/null || true
+          cat /tmp/testdox.log
+          printf '%s\n' \
+            ' ⚠ Passes without yield' \
+            ' ⚠ Passes after yield' \
+            ' ✘ Fails after yield' \
+            ' ✘ Errors after yield' \
+            ' ↩ Skips after yield' \
+            ' ∅ Incomplete after yield' \
+            ' ⚠ Performs no assertions after yield' > /tmp/testdox.expected
+          rows /tmp/testdox.log | diff /tmp/testdox.expected -
+
+          ./counit -c phpunit.xml.dist --colors=never --testdox tests/regression/PostYieldDiagnosticsTest.php > /tmp/testdox.log 2> /dev/null
+          cat /tmp/testdox.log
+          printf '%s\n' \
+            ' ⚠ Deprecation before yield' \
+            ' ⚠ Deprecation after yield' \
+            ' ⚠ Warning after yield' \
+            ' ⚠ Notice after yield' \
+            ' ⚠ Native warning after yield' \
+            ' ✔ Suppressed deprecation after yield' > /tmp/testdox.expected
+          rows /tmp/testdox.log | diff /tmp/testdox.expected -
+
       - name: Test Run History And Duration Corrections
         # PHPUnit persists its test-run history (PHPUnit 13; the result cache on 12.5, different
         # file name, same JSON shape) when the root suite finishes -- before counit's drain -- so
@@ -1104,6 +1222,34 @@ jobs:
                   && ($times[$prefix . "testFailsAfterYield"] ?? 0) >= 1
               ));
           ' "$historyFile"
+          # Whether a skipped test has a duration in the history depends on PHPUnit: the result
+          # cache (PHPUnit 12.5, 13.0) records one; the test-run history does not, so that the
+          # duration an earlier run measured is kept. counit follows either: there it used to
+          # add its own measurement for a test skipped before its first yield, here it used to
+          # leave a test skipped after its first yield at 0 seconds. An incomplete test is
+          # timed on every version.
+          rm -rf /tmp/history
+          ./counit -c phpunit.xml.dist --cache-directory /tmp/history tests/regression/LateSkipTest.php > /dev/null 2>&1
+          historyFile="/tmp/history/$(ls -A /tmp/history | head -1)"
+          cat "$historyFile"; echo
+          php -r '
+              require "vendor/autoload.php";
+              $handler      = "PHPUnit\\Runner\\TestRunHistory\\TestRunHistoryHandler";
+              $skipsAreTimed = !(class_exists($handler) && property_exists($handler, "testWasSkipped"));
+              $prefix  = "Deminy\\Counit\\Tests\\LateSkipTest::";
+              $history = json_decode((string) file_get_contents($argv[1]), true);
+              $defects = $history["defects"] ?? [];
+              $times   = $history["times"] ?? [];
+              exit((int) !(
+                  isset($defects[$prefix . "testSkippedBeforeYield"])
+                  && isset($defects[$prefix . "testSkippedAfterYield"])
+                  && isset($defects[$prefix . "testIncompleteAfterYield"])
+                  && ($times[$prefix . "testIncompleteAfterYield"] ?? 0) >= 1
+                  && ($skipsAreTimed
+                      ? ($times[$prefix . "testSkippedAfterYield"] ?? 0) >= 1
+                      : !isset($times[$prefix . "testSkippedBeforeYield"]))
+              ));
+          ' "$historyFile"
           php -r '
               $d = new DOMDocument();
               if (!$d->load("/tmp/history-junit.xml")) { fwrite(STDERR, "report not readable\n"); exit(1); }
@@ -1118,6 +1264,31 @@ jobs:
               }
               if ($bad !== []) { fwrite(STDERR, "testcases without a corrected duration:\n  " . implode("\n  ", $bad) . "\n"); exit(1); }
           '
+
+          # A test skipped or marked incomplete after its first yield, which PHPUnit had found
+          # risky at that yield for a check it exempts such a test from (requireCoverageMetadata;
+          # see SurplusRiskyVerdicts): the history records the status the test really got (1:
+          # skipped, 2: incomplete), not the withdrawn risky verdict (5), which the test-run
+          # history handler (PHPUnit 13.4+) would keep as the more important one.
+          rm -rf /tmp/history
+          rc=0
+          ./counit -c tests/regression/support/require-coverage-metadata.xml --cache-directory /tmp/history tests/regression/CoverageTargetTest.php > /dev/null 2> /tmp/history.err || rc=$?
+          cat /tmp/history.err
+          if grep -qF 'counit notice:' /tmp/history.err; then exit 1; fi
+          historyFile="/tmp/history/$(ls -A /tmp/history | head -1)"
+          cat "$historyFile"; echo
+          php -r '
+              $prefix  = "Deminy\\Counit\\Tests\\CoverageTargetTest::";
+              $defects = json_decode((string) file_get_contents($argv[1]), true)["defects"] ?? [];
+              exit((int) !(
+                  ($defects[$prefix . "testSkipsAfterYield"] ?? null) === 1
+                  && ($defects[$prefix . "testIncompleteAfterYield"] ?? null) === 2
+                  && ($defects[$prefix . "testPassesAfterYield"] ?? null) === 5
+                  && ($defects[$prefix . "testPerformsNoAssertionsAfterYield"] ?? null) === 5
+                  && ($defects[$prefix . "testFailsAfterYield"] ?? null) === 7
+                  && ($defects[$prefix . "testErrorsAfterYield"] ?? null) === 8
+              ));
+          ' "$historyFile"
 
       - name: Test Aggregate Code Coverage
         # Under Swoole, essentially all post-yield test code runs during counit's end-of-run

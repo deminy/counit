@@ -67,6 +67,13 @@ final class UselessTests
     private static array $aborted = [];
 
     /**
+     * IDs of the tests the deferred pass reported for performing no assertions.
+     *
+     * @var list<string>
+     */
+    private static array $lateVerdicts = [];
+
+    /**
      * Remembers whether the run reports useless tests (beStrictAboutTestsThatDoNotTestAnything,
      * on by default; disabled by --do-not-report-useless-tests); called from
      * CounitExtension::bootstrap() with the same Configuration instance TestRunner reads.
@@ -88,6 +95,14 @@ final class UselessTests
         if (self::$failedTestsExempt) {
             self::markAborted($testId);
         }
+    }
+
+    /**
+     * Whether the installed PHPUnit skips the "no assertions" check for a failed test.
+     */
+    public static function failedTestsAreExempt(): bool
+    {
+        return self::$failedTestsExempt;
     }
 
     /**
@@ -177,6 +192,18 @@ final class UselessTests
 
             EventFacade::emitter()->testConsideredRisky($test, self::MESSAGE);
             LateProgress::flush();
+            self::$lateVerdicts[] = $testId;
         }
+    }
+
+    /**
+     * The tests the deferred pass reported for performing no assertions: blocking PHPUnit
+     * exempts those from its coverage-target check. See SurplusRiskyVerdicts.
+     *
+     * @return list<string>
+     */
+    public static function lateVerdicts(): array
+    {
+        return self::$lateVerdicts;
     }
 }

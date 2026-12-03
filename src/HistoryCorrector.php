@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Framework\IncompleteTest;
+use PHPUnit\Framework\TestStatus\TestStatus;
+
 /**
  * Re-persists PHPUnit's test-run history (PHPUnit 13; the result cache on PHPUnit 12.5) after
  * the drain and the late emits, and replaces its recorded per-test times with the real
@@ -22,9 +25,11 @@ namespace Deminy\Counit;
  * same dispatcher the late emits go through, so by the time HistoryCorrector runs, the IN-MEMORY
  * history already carries the late verdicts -- all that is missing is a second persist(), which
  * is safe by design (the writer merges under an exclusive lock and tracks changed entries). The
- * times are overwritten from Counit's measured durations first (skipping tests whose verdict is
- * a late skip -- blocking PHPUnit deliberately keeps a skipped test's old duration), and the
- * prune-vs-plain persist choice mirrors the handler's own flag. Everything is reached through
+ * times are overwritten from Counit's measured durations first (except, on the PHPUnit releases
+ * that do not time a skipped test, for the tests that were skipped), and the
+ * prune-vs-plain persist choice mirrors the handler's own flag. A late skip or incomplete of a
+ * test whose risky verdict was withdrawn (see SurplusRiskyVerdicts) is recorded as such.
+ * Everything is reached through
  * the same dispatcher-subscriber walk JunitXmlCorrector uses and fails soft: on any shape
  * mismatch the file simply stays as PHPUnit wrote it.
  *
@@ -82,26 +87,59 @@ final class HistoryCorrector
                 return;
             }
 
-            // A late-SKIPPED test's measured duration is its time-to-skip; blocking PHPUnit
-            // deliberately does not record a skipped test's duration (its handler's
-            // testWasSkipped guard -- which incomplete tests do NOT trip: their duration is
-            // recorded upstream, so it is corrected here like any other).
-            $lateSkipped = [];
+            // Whether PHPUnit records a duration for a skipped test depends on its version: the
+            // result cache (PHPUnit 12.5, and 13 before the test-run history) records it like
+            // any other; the test-run history handler deliberately does not (its
+            // `testWasSkipped` guard: a skipped test keeps the duration an earlier run
+            // measured), so counit's measurement must not be recorded there either. The guard
+            // is detected by that property, and a skipped test -- before or after its first
+            // yield -- by the status PHPUnit recorded for it (the replayed Test\Skipped events
+            // have reached the store by now). An incomplete test is timed on every version.
+            // A test that was skipped or went incomplete after its first yield, and that PHPUnit
+            // had found risky at that yield for a check it exempts such a test from (see
+            // SurplusRiskyVerdicts): the test-run history handler keeps the "more important"
+            // status of a test, so the replayed skip did not displace the withdrawn risky
+            // verdict. (The result cache records the last status, the skip.) Record the status
+            // the test really got, straight in the store; first, because a skipped test's
+            // duration depends on it below.
+            $setStatus = [$store, 'setStatus'];
+            $getStatus = [$store, 'status'];
             foreach (LateSkips::forReport() as $deferred) {
-                if (!$deferred['throwable'] instanceof \PHPUnit\Framework\IncompleteTest) {
-                    $lateSkipped[$deferred['test']->id()] = true;
+                if (!SurplusRiskyVerdicts::clearedOfRiskyVerdicts($deferred['test']->id())) {
+                    continue;
+                }
+                if (!is_callable($setStatus) || !is_callable($getStatus)) {
+                    self::announceUncorrectedHistory();
+
+                    break;
+                }
+
+                $id       = $idFactory($deferred['test']);
+                $recorded = $getStatus($id);
+                if ($recorded instanceof TestStatus && $recorded->isRisky()) {
+                    $setStatus($id, $deferred['throwable'] instanceof IncompleteTest
+                        ? TestStatus::incomplete($deferred['throwable']->getMessage())
+                        : TestStatus::skipped($deferred['throwable']->getMessage()));
                 }
             }
 
-            foreach (Counit::measuredDurations() as $testId => $duration) {
-                if (!isset($lateSkipped[$testId])) {
-                    $setTime($idFactory($duration['test']), round($duration['seconds'], 3));
+            $reflection = new \ReflectionObject($handler);
+            $status     = $reflection->hasProperty('testWasSkipped') ? [$store, 'status'] : null;
+
+            foreach (Counit::measuredDurations() as $duration) {
+                $id = $idFactory($duration['test']);
+                if (is_callable($status)) {
+                    $recorded = $status($id);
+                    if ($recorded instanceof TestStatus && $recorded->isSkipped()) {
+                        continue;
+                    }
                 }
+
+                $setTime($id, round($duration['seconds'], 3));
             }
 
             // PHPUnit 13 prunes on persist when the run executed every test; mirror its choice.
             $persistAndPrune = [$store, 'persistAndPrune'];
-            $reflection      = new \ReflectionObject($handler);
             if ($reflection->hasProperty('pruneOnPersist')
                 && (new \ReflectionProperty($handler, 'pruneOnPersist'))->getValue($handler) === true
                 && is_callable($persistAndPrune)) {
