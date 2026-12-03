@@ -23,10 +23,11 @@ use PHPUnit\TestRunner\TestResult\Facade as TestResultFacade;
  * comes from the Test\Skipped/Test\MarkedIncomplete EVENTS, not from the test's recorded status,
  * and the result collector still honors an event emitted from the extension's ExecutionFinished
  * subscriber (it is only read after that subscriber returns -- the same late-emit seam
- * UselessTests and HandlerIsolation use). What a late event cannot change is documented in the
- * README: the recorded per-test status (JUnit XML and the result cache still say "passed"), the
- * S/I progress markers (appended after the progress line -- the printer rides these very
- * events), and --stop-on-skipped/--stop-on-incomplete reactivity.
+ * UselessTests and HandlerIsolation use). What a late event cannot change is documented in
+ * docs/compatibility.md: the status the test object reports ("passed"; the JUnit report and the
+ * result cache are corrected by JunitXmlCorrector and HistoryCorrector), the S/I progress
+ * markers (appended after the progress line -- the printer rides these very events), and
+ * --stop-on-skipped/--stop-on-incomplete reactivity.
  *
  * One compensation is needed: Collector::testSkipped() increments numberOfTestsRun when it fires
  * outside a prepared test, which at this point would inflate the reported Tests: count by one

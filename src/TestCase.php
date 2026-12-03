@@ -308,8 +308,8 @@ class TestCase extends BaseTestCase
                 // The body will have fully run before this method returns, so PHPUnit's own
                 // after-test hook timing is correct again for this one test: hand the hooks back
                 // to the native invocation, which also restores its exact error semantics -- a
-                // throwing tearDown() errors the test, instead of landing in the deferred
-                // end-of-run block the relocated replay must use. The next test of the class
+                // throwing tearDown() errors the test natively, instead of being reported after
+                // the end-of-run drain as the relocated replay must. The next test of the class
                 // re-suppresses the hooks through the lazy takeover path above; should the
                 // restore itself ever fail, the replay is used, exactly as for non-joined tests.
                 $restored = self::setAfterTestHookSuppression(false, static::class);
@@ -368,7 +368,7 @@ class TestCase extends BaseTestCase
                         // -- unlike PHPUnit's own hook invocation, which runBare() (final) issues
                         // on the main coroutine as soon as this callable first yields. A Throwable
                         // thrown here before the first yield errors the test synchronously; after
-                        // a yield it is queued as a deferred failure and forces exit code 1.
+                        // a yield it is reported once the run has drained (see LateFailures).
                         $this->tearDownCoroutine();
                     } catch (\Throwable $t) {
                         $bodyThrowable ??= $t;
