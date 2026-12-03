@@ -42,8 +42,11 @@ blocking) is the central design constraint of the codebase: every change must be
 - **`src/Helper.php`** — `isCoroutineFriendly()` is the single gate used everywhere: true only when `swoole` is loaded
   *and* code runs inside a coroutine. `coroutineHookFlags()` is the hook mask: `SWOOLE_HOOK_ALL` minus STDIO, FILE and
   PROC, because PHPUnit itself writes output/files and spawns process-isolation children *between* tests, where a
-  yield would let pending coroutines run outside any assertion-counting window. Swoole only honors hook flags set
-  before the scheduler starts, so the authoritative call is in the `counit` script.
+  yield would let pending coroutines run outside any assertion-counting window. Swoole only honors the hook flags
+  given to `Coroutine::set()` before the scheduler starts, so the authoritative call is in the `counit` script;
+  `Swoole\Runtime::setHookFlags()` applies at once inside a running scheduler (checked on Swoole 5.1 to 6.3). On
+  `master`, `suspendCoroutineHooks()`/`resumeCoroutineHooks()` use it to switch every hook off while PHPUnit waits
+  for a child process: PHPUnit 13.5 polls for the child's end with `usleep()`, which the mask leaves hooked.
 - **`src/Counit.php`** — the coroutine primitive. `create(callable, int $count = 0)` runs the callback in a new
   coroutine when coroutine-friendly, otherwise calls it directly; `$count` credits assertions up front to suppress
   "did not perform any assertions" (credits are reconciled at the end of the run). A Throwable thrown before the
@@ -73,13 +76,19 @@ remedies:
 2. **Late reporting** — verdicts that only exist after a yield (failures, errors, skips, risky tests) are reported to
    PHPUnit after the end-of-run drain, so summaries, listings, exit codes and reports come out as in blocking mode.
 3. **Correction** — results PHPUnit already wrote are fixed up: `JunitXmlCorrector` (per-test assertion counts,
-   verdict elements, times), `HistoryCorrector` (result cache / test-run history), `Coverage` (one extra coverage
-   window around the drain, so aggregate coverage is exact).
+   verdict elements, times), `HistoryCorrector` (result cache / test-run history), `TestDoxCorrector` (on `master`:
+   the TestDox rows of tests whose verdict is reported late), `Coverage` (one extra coverage window around the
+   drain, so aggregate coverage is exact), `SurplusRiskyVerdicts` (on `master`: withdraws risky verdicts PHPUnit
+   reached at the first yield for a test that then did not pass).
 
 Supporting pieces: `Attribution` (attributes assertion-counter increments to the coroutine that made them),
 `UselessTests` (the "no assertions" risky check), `Diagnostics` (deprecations/warnings/notices raised after a yield),
-`OutputCapture` (Swoole gives every coroutine its own output-buffer stack) and `CoroutineGroup` (a nesting-safe
-substitute for `Swoole\Coroutine\Scheduler`).
+`OutputCapture` (Swoole gives every coroutine its own output-buffer stack), `CoroutineGroup` (a nesting-safe
+substitute for `Swoole\Coroutine\Scheduler`) and, on `master`, `Signals`: PHP runs a pcntl signal handler only when
+PHP code runs, so the waits counit owns (the joins, the end-of-run drain) poll every 50 ms; PHPUnit's `--timeout`,
+`--enforce-time-limit` and `SIGINT` handlers then run, and an exceeded limit aborts the joined test's coroutine. It
+needs `ext-pcntl` and Swoole 6.1+ (`Coroutine::cancel()` with an exception). An abort passes through the sleep shims,
+so their `Attribution::suspended()`/`resumed()` brackets must stay exception-safe (`resumed()` in a `finally`).
 
 Each class's docblock explains its design, the alternatives rejected and its known residuals; user-facing behavior is
 documented per feature in `docs/compatibility.md`.
@@ -102,11 +111,20 @@ documented per feature in `docs/compatibility.md`.
 - `Helper::invocationRunsTests()` routes CLI commands (`--version`, `--help`, ...) and invalid usage to the blocking
   path; on any unexpected failure it keeps the concurrent path.
 - Extra joins: output expectations, plus the run-level `--disallow-test-output` (`OutputExpectations`),
-  `--repeat`/`--retry` and the run-wide `--timeout` (`VerdictSequencing`).
+  `--require-coverage-contribution` while coverage is collected (`CoverageContribution`), `--repeat`/`--retry` and
+  the run-wide `--timeout` (`VerdictSequencing`). Per test: deprecation and error-log
+  expectations (`DiagnosticExpectations`) and the `#[Repeat]`/`#[Retry]` attributes (`VerdictSequencing`); a
+  `#[Retry]` test also waits for the tests in flight first, as a backed-up test does
+  (`Attribution::awaitInFlightCoroutines()` is the one bracketed wait for both).
 - Late reporting replays PHPUnit's own events from `ExecutionFinished`: `LateSkips`, `LateFailures`, `UselessTests`,
-  `HandlerIsolation` (error/exception-handler leak checks). Every late emitter must go through
-  `JunitXmlCorrector::shieldLogger()`: an unshielded replayed event crashes the JUnit logger, whose state has already
-  unwound by then.
+  `HandlerIsolation` (error/exception-handler leak checks). A replayed event that PHPUnit's JUnit logger subscribes
+  to must be emitted inside `JunitXmlCorrector::shieldLogger()`: the logger's state has unwound by then, and an
+  unshielded `Test\Failed`, `Test\Errored`, `Test\Skipped` or `Test\MarkedIncomplete` crashes it. Events it does not
+  subscribe to (`Test\ConsideredRisky`, the issue events) need no shield; check the logger's subscriber list
+  (`src/Logging/JUnit/Subscriber/`) when adding an emitter. The default progress printer only notes a replayed
+  failure or risky verdict, so the emitters of those call `LateProgress::flush()` to print its marker.
+- `NotSuccessfulHook` calls `onNotSuccessfulTest()` inside the test's coroutine for a verdict reached after the first
+  yield; PHPUnit's own call came at the first yield, when nothing had failed.
 - `Diagnostics` registers its delegating error handler *only* while the main coroutine is suspended; a permanently
   registered handler silently disables PHPUnit 12.5's own.
 
@@ -118,9 +136,12 @@ documented per feature in `docs/compatibility.md`.
   manual approach shares `master`'s problems, so ports often land there only.
 - PHPUnit 8/9 have no extension `bootstrap()`: run-level settings are read lazily from the first test's `TestResult`,
   and `AssertionCountListener` (a TestListener) provides the per-test seams.
-- Late reporting hands verdicts to the public `TestResult::addFailure()`/`addError()` from
+- Late reporting hands verdicts to the public `TestResult::addFailure()`/`addError()`/`addWarning()` from
   `CounitExtension::executeAfterLastTest()`.
 - `Diagnostics` throws converted deprecations/warnings/notices at the trigger site, as PHPUnit 8/9 do.
+- `NotSuccessfulHook` serves the manual approach only: `Counit::create()` calls `onNotSuccessfulTest()` for a verdict
+  reached after the first yield, and what the hook throws becomes the verdict. In the automatic approach PHPUnit's own
+  call runs inside the coroutine.
 
 ### Porting between `master` and `0.x`
 
@@ -139,8 +160,12 @@ Fixes are usually *adapted* rather than cherry-picked:
 PHPUnit attributes assertions through a per-test window over one static counter (`Assert::$count`): reset at a test's
 start, harvested at its end. Under counit a delayed assertion is either harvested into whichever test's window is open
 (misattributed, but still in the total), left in the counter after the last window (the residue), or — only if
-something yields between one harvest and the next reset — wiped. The hook mask prevents the last case and the
-credits-plus-residue correction reconciles the other two, so run totals are exact and deterministic. Per-test numbers
+something yields between one harvest and the next reset — wiped. The hook mask (and, for the wait for an isolation
+child, the hook switch described under `Helper`) prevents the last case for PHPUnit's own code between tests, and the
+credits-plus-residue correction reconciles the other two, so run totals are exact and deterministic. Two yields
+between tests remain: counit's own waits there (the `#[Retry]` barrier) count what they let through and add it to the
+correction, while a class-level hook that yields (`setUpBeforeClass()` waiting on IO) still loses the assertions tests
+in flight make meanwhile — a documented difference. Per-test numbers
 are corrected in the JUnit report via `Attribution`. A miscounted run still exits 0, so tests and CI assert exact
 summary lines, not just exit codes.
 
@@ -238,7 +263,7 @@ Expected results (blocking and counit + Swoole, unless noted):
 | Suite | `master` | `0.x` |
 |---|---|---|
 | `automatic` | `OK (16 tests, 24 assertions)` | `OK (16 tests, 24 assertions)` |
-| `compatibility` | `OK (71 tests, 94 assertions)` | `OK (55 tests, 72 assertions)` |
+| `compatibility` | `OK (72 tests, 95 assertions)` | `OK (55 tests, 72 assertions)` |
 | `manual`, blocking | `Tests: 38, Assertions: 62, Skipped: 2.` | same as `master` |
 | `manual`, counit + Swoole | `Tests: 38, Assertions: 64, Skipped: 1.` | same as `master` |
 
