@@ -388,6 +388,9 @@ final class CounitExtension implements Extension
                     // then LateFailures; both emit real PHPUnit events that also reach the
                     // extension's own subscribers, marking the tests aborted before the
                     // useless-test pass reads the exemptions. See LateSkips/LateFailures.
+                    // First the marker of a diagnostic triggered during the drain, so that
+                    // it is not taken for a late verdict's; see LateProgress.
+                    LateProgress::flush();
                     LateSkips::emitDeferred();
                     LateFailures::emitDeferred();
                     UselessTests::emitDeferred();

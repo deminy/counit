@@ -44,9 +44,10 @@ use PHPUnit\Framework\AssertionFailedError;
  * handleFault() path dies on the unwound testsuite stack exactly like the skip path -- see
  * JunitXmlCorrector::shieldLogger()), and the test's event value object is stashed at deferral
  * time (ID-string matching silently misses data-provider tests). What a late event cannot
- * change is documented in the README: the recorded per-test status ("passed" -- the JUnit XML
- * verdict is corrected separately by JunitXmlCorrector), `--stop-on-failure`/`--stop-on-error`
- * reactivity, and the F/E progress markers (appended after the progress line).
+ * change is documented in docs/compatibility.md: the status the test object reports ("passed"
+ * -- the JUnit report and the result cache are corrected by JunitXmlCorrector and
+ * HistoryCorrector), `--stop-on-failure`/`--stop-on-error` reactivity, and the position of the
+ * F/E progress markers (appended after the progress line; see LateProgress).
  *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
@@ -134,6 +135,7 @@ final class LateFailures
                 try {
                     if ($deferred['failure']) {
                         EventFacade::emitter()->testFailed($deferred['test'], ThrowableBuilder::from($throwable), ComparisonFailureBuilder::from($throwable));
+                        LateProgress::flush();
                     } else {
                         EventFacade::emitter()->testErrored($deferred['test'], ThrowableBuilder::from($throwable));
                     }

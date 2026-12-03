@@ -1032,6 +1032,30 @@ jobs:
                                      grep -qF 'deliberate tearDown() error' /tmp/late-fail.log ;;
             esac
           done
+          # Every late verdict gets its progress marker, as in blocking mode (there interleaved,
+          # here trailing the progress line): PHPUnit's progress printer prints a replayed error
+          # at once but only notes a replayed failure or risky verdict, so their `F` and `R` used
+          # to be missing; see LateProgress. Counted, not matched: the order is by completion.
+          ./counit -c phpunit.xml.dist tests/regression/LateFailureTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || true
+          if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
+          grep -aF '5 / 5 (100%)' /tmp/late-fail.log > /tmp/late-fail.progress
+          test "$(tr -cd 'F' < /tmp/late-fail.progress | wc -c)" -eq 2
+          test "$(tr -cd 'E' < /tmp/late-fail.progress | wc -c)" -eq 1
+          ./counit -c phpunit.xml.dist tests/regression/UselessTestTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || true
+          if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
+          grep -aF '3 / 3 (100%)' /tmp/late-fail.log > /tmp/late-fail.progress
+          test "$(tr -cd 'R' < /tmp/late-fail.progress | wc -c)" -eq 2
+          # Other progress outputs print a replayed verdict on their own, or not at all: nothing
+          # is added to them, and nothing is announced.
+          # (--compact exists only in newer PHPUnit releases and has a summary line of its own.)
+          for option in --compact --teamcity --testdox --no-progress; do
+            if ! ./counit --help | grep -qF -- "$option"; then continue; fi
+            rc=0
+            ./counit -c phpunit.xml.dist "$option" tests/regression/LateFailureTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || rc=$?
+            test "$rc" -eq 2
+            if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
+            grep -qE 'Tests: 5, Assertions: 8, Errors: 1, Failures: 2\.|5 tests, 8 assertions, 1 error, 2 failures' /tmp/late-fail.log
+          done
           # The JUnit report carries the verdicts: real <failure>/<error> elements with matching
           # testsuite aggregates, identical with and without Swoole.
           rc=0
