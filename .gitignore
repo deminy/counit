@@ -7,7 +7,7 @@
 
 # Ignore test files
 /.php-cs-fixer.dist.php
-/.phpunit.result.cache
+.phpunit.result.cache
 /phpunit.xml
 
 # Ignore temporary files
