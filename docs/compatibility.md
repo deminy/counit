@@ -14,8 +14,19 @@ The two matrices below therefore describe the one remaining combination: running
 with Swoole enabled** — the fast, concurrent mode this package exists for. This is the 0.x line, so the _Counit
 0.x_ column describes the branch you are on; the _Counit 1.x_ column (the current line, for _PHPUnit_
 ~12.5.24/~13.0, which uses attributes instead of annotations and a different internal architecture) is included for
-reference only. Legend: ✅ behaves as under plain _PHPUnit_; ⚠️ works, with documented differences;
-❌ do not rely on it under Swoole. Details for every ⚠️/❌ entry are in [Feature notes](#feature-notes).
+reference only. The feature notes describe the 0.x line and cover every ⚠️/❌ entry of the _Counit 0.x_ column; a
+"(see notes)" in a _Counit 1.x_ cell refers to the feature notes of the 1.x line's document (on the `master`
+branch).
+
+The rows are placed by their 1.x verdict, so that both lines share the same tables: on 0.x,
+`forceCoversAnnotation`, `--repeat` and TestDox output are ⚠️ entries of the compatible table, and `SIGINT` and the
+invocations that run no tests are ✅ entries of the incompatible one.
+
+Legend: ✅ behaves as under plain _PHPUnit_, apart from the residuals its cell names; ⚠️ works, with documented
+differences; ❌ do not rely on it under Swoole. Details for every ⚠️/❌ entry are in [Feature notes](#feature-notes).
+In the cells, a test is *joined* when _counit_ waits for its body to finish before handing control back to
+_PHPUnit_: the test is then verified natively and gets no concurrency of its own, while the other tests still
+overlap with it. A run is *serialized* when every test is joined.
 
 > **Prerequisite: everything below assumes PHPUnit extension `Deminy\Counit\CounitExtension` is registered** in your
 > _phpunit.xml_ / _phpunit.xml.dist_ — see [Register the PHPUnit extension](../README.md#register-the-phpunit-extension)
@@ -37,326 +48,329 @@ so the entries a typical suite depends on come first.
 | Feature | Counit 1.x | Counit 0.x |
 |---|---|---|
 | **Writing tests** | | |
-| Test discovery and naming (`test*` methods, `#[Test]`) | ✅ | ✅ (`@test`) |
-| Assertions (`assert*()`); the run's reported **total** | ✅ exact | ✅ exact |
-| `#[DataProvider]` / `#[TestWith]` | ✅ (providers themselves run serialized, at collection time) | ✅ (`@dataProvider`) |
-| `expectException()` and friends | ✅ exact — a test with a registered expectation (message, code and object variants included) is joined at its first yield, so PHPUnit verifies the real Throwable natively: match, mismatch, and never-thrown all report as in blocking mode, in both approaches. The expectation must be declared before the first yield (one declared only after it is invisible at the join decision and keeps the old premature-failure behavior) | ✅ — same join fix, in both approaches (the automatic approach verified a matching post-yield throw natively even before it, since the whole `runBare()` runs inside the coroutine); PHPUnit 9's `expectWarning()` family after a yield is fixed by the join as well — the converting error handler stays registered while PHPUnit waits |
-| `markTestSkipped()` / `markTestIncomplete()` | ✅ counted, listed and honored by `--fail-on-skipped`/`--fail-on-incomplete` exactly as in blocking mode. Before the first yield the verdict is fully native; after it, the verdict cannot be made native (the Throwable only exists once _PHPUnit_ already reported the test as passed), so _counit_ emits _PHPUnit_'s own `Test\Skipped`/`Test\MarkedIncomplete` event at the end of the run, once every coroutine has drained — a skip signalled from a `Counit::defer()` cleanup included — and writes the real `<skipped/>` element into the JUnit report. Residuals: the test's internally recorded status stays "passed" (inert: the summary, the listings, the exit code, the JUnit report and the result cache all carry the real verdict), `--stop-on-skipped`/`--stop-on-incomplete` cannot react to a verdict learned after the run (moot in practice: an active `--stop-on-*` option joins every test — see the verdict-sequencing row), and the late S/I progress markers are appended after the progress line rather than interleaved, with the listings ordered by completion | ✅ same fix, in both approaches (both shared the divergence — the skip Throwable propagates out of the coroutine-wrapped `runBare()` into the already-returned branch): each deferred verdict is replayed into the run's `TestResult` through the public `addError()`, which classifies `SkippedTest`/`IncompleteTest` natively with no count compensation needed, and _JunitXmlCorrector_ writes the real `<skipped/>` elements there too. `--fail-on-skipped`/`--fail-on-incomplete` exist only on _PHPUnit_ 9 (exact there); stray `S`/`I` progress characters trail the progress line, like the deferred risky verdicts' stray `R` |
-| `#[Requires*]` preconditions | ✅ | ✅ (`@requires`) |
-| `#[DoesNotPerformAssertions]`; `expectNotToPerformAssertions()` | ✅ (method and class level; the call may sit in `setUp()` or at the top of the test body) | ✅ (`@doesNotPerformAssertions`; method level only — _PHPUnit_ 8/9 itself ignores the class-level annotation) |
-| `expectOutputString()` / `expectOutputRegex()` | ✅ exact — Swoole gives every coroutine its own output-buffer stack (there never was a shared one: the body's output simply never reached _PHPUnit_'s buffer, which lives on the runner coroutine — so expectations compared against `''` unconditionally, before or after a yield). counit now captures the coroutine's output and replays it into _PHPUnit_'s buffer; a test with a registered expectation is joined at its first yield, so match, mismatch and never-printed all verify natively against the real, complete output, in both approaches. Such a test gets no concurrency of its own; every other test still overlaps with it. The expectation must be registered before the first yield (like an `expectException()`) | ✅ the automatic approach was always correct there, with full concurrency kept (the whole `runBare()` — buffer and verification included — runs inside the test's coroutine); the manual approach takes the same capture-and-replay fix, applied in `Counit::create()`/`createAndJoin()` and scoped to that approach (join detected via the public `hasExpectationOnOutput()`) |
-| `#[Depends]` / `#[DependsExternal]` / `#[DependsOnClass]` | ✅ exact semantics — dependents receive the producer's real return value (deep/shallow clone variants included) and are skipped when the producer fails, even after a yield. The producer itself (for `#[DependsOnClass]`: every test of the depended-on class) is run to completion before the run moves on, so it gets no speedup of its own — its dependents could not have overlapped with it anyway, and unrelated tests still do | ✅ (`@depends`, incl. `clone`/`shallowClone` and cross-class `Class::method` targets) — same producer-join fix; there, the manual approach's `Counit::create()` even joins producers automatically. `@depends Class::class` requires PHPUnit >= 9.3 (upstream limitation) |
+| Test discovery and naming | ✅ `test*` methods and `#[Test]` | ✅ (`@test`) |
+| Assertions (`assert*()`) | ✅ exact; for the total a run reports, see the incompatible table | ✅ exact |
+| `#[DataProvider]` / `#[TestWith]` | ✅ providers run serialized, at collection time; `#[DataProviderClosure]` (_PHPUnit_ 13.1+) included | ✅ (`@dataProvider`) |
+| `expectException()` and friends | ✅ exact in both approaches — match, mismatch and never-thrown; message, code and object variants included. A test with a registered expectation is joined at its first yield. Residual: an expectation declared only after the first yield is never verified: a thrown exception errors the test, a missing one goes unnoticed and the test passes (see notes) | ✅ both approaches: a test with an expectation registered before its first yield is joined (the automatic approach verifies a matching post-yield throw natively, since the whole `runBare()` runs inside the coroutine). _PHPUnit_ 9's `expectWarning()` family works after a yield as well: the converting error handler stays registered while _PHPUnit_ waits. An expectation registered only after the first yield is not seen: in the manual approach the Throwable errors the test; the automatic approach passes it, as plain _PHPUnit_ does |
+| `expectUserDeprecationMessage()` / `expectUserDeprecationMessageMatches()`; `expectErrorLog()` | ✅ exact in both approaches, also when the deprecation is triggered or the line logged after a sleep/IO call: a test with such an expectation is joined at its first yield. Residuals: an expectation registered only after the first yield is never verified, so the test passes whether or not it is met; while the test waits, a matching deprecation or any `error_log()` call from another test in flight counts for it (see notes) | — (the methods do not exist on _PHPUnit_ 8/9; for 9's `expectDeprecation()` family see the row above) |
+| `markTestSkipped()` / `markTestIncomplete()` | ✅ counted, listed and honored by `--fail-on-skipped`/`--fail-on-incomplete` as in blocking mode, also when called after the first yield or from a `Counit::defer()` cleanup; the JUnit report and the result cache carry the verdict. After a yield it is reported at the end of the run (see the notes on late verdicts) | ✅ both approaches: a skip or incomplete after the first yield is replayed into the run's `TestResult` through the public `addError()`, which classifies `SkippedTest`/`IncompleteTest` natively, and _JunitXmlCorrector_ writes the real `<skipped/>` elements. `--fail-on-skipped`/`--fail-on-incomplete` exist only on _PHPUnit_ 9 (exact there); late `S`/`I` progress characters trail the progress line |
+| `#[Requires*]` preconditions | ✅ `#[RequiresClass]` (_PHPUnit_ 13.4+) included | ✅ (`@requires`) |
+| `#[DoesNotPerformAssertions]`; `expectNotToPerformAssertions()` | ✅ method and class level; the call may sit in `setUp()` or at the top of the test body. For an assertion such a test performs after a yield, see the "did not perform any assertions" row of the incompatible table | ✅ (`@doesNotPerformAssertions`; method level only — _PHPUnit_ 8/9 itself ignores the class-level annotation) |
+| `expectOutputString()` / `expectOutputRegex()` | ✅ exact in both approaches — match, mismatch and never-printed: the output of the test's coroutine is handed to _PHPUnit_, and a test with a registered expectation is joined at its first yield. Residual: an expectation registered only after the first yield is never verified: the test passes whatever it prints (see notes) | ✅ automatic approach: exact with full concurrency (the whole `runBare()` — buffer and verification included — runs inside the test's coroutine). Manual approach: the test's output is captured and replayed in `Counit::create()`/`createAndJoin()`, and a test with a registered expectation is joined (detected via the public `hasExpectationOnOutput()`). Residual (manual approach): an expectation registered only after the first yield is never verified |
+| `#[Depends]` / `#[DependsExternal]` / `#[DependsOnClass]` | ✅ exact — dependents receive the producer's return value (deep and shallow clone variants included) and are skipped when it fails, even after a yield. The producer is joined; for `#[DependsOnClass]`, every test of that class. Manual approach: a producer that returns a value needs `Counit::createAndJoin()` (see notes) | ✅ (`@depends`, incl. `clone`/`shallowClone` and cross-class `Class::method` targets): the producer is joined; in the manual approach `Counit::create()` joins producers by itself. `@depends Class::class` requires _PHPUnit_ >= 9.3 (upstream limitation) |
 | **Fixtures and hooks** | | |
-| `setUp()`, `assertPreConditions()` and the class-level hooks | ✅ `setUpBeforeClass()`/`tearDownAfterClass()` included (all run outside the coroutines: serialized, no speedup) | ✅ — but `setUp()` and `assertPreConditions()` run *inside* the test's coroutine there (concurrent, with speedup); only the class-level hooks are serialized. A `setUp()` that aborts after its own yield falls into the deferred post-yield reporting |
-| `tearDown()` / `#[After]` hooks | ✅ run after the finished test body — and still run (natively, with blocking semantics) for a test whose `setUp()` threw or skipped (see notes for two caveats) | ✅ (`@after`) — fully native inside the coroutine, including when `setUp()` aborted |
-| A `tearDown()` / `#[After]` hook that throws or skips | ✅ same late replay as the row above, under whichever rules the installed _PHPUnit_ applies to a hook Throwable: an error or a failure errors or fails the test with blocking's summary and exit code; a skip or an incomplete is a test **failure** up to _PHPUnit_ 12.5.42 / 13.4.5 and a genuine skip / incomplete as of 12.5.43 / 13.4.6, which also ignore a hook's outcome when the test body did not pass (a failure or an error still counts after a body skip; a skip stops the remaining hooks as of 12.5.40 / 13.4.3; 13.5 additionally reports a _PHPUnit_ deprecation for the skip or incomplete, and so does the replay). Fully native (not replayed) semantics apply on a joined `#[Depends]` producer, on a test whose `setUp()` threw or skipped, and on a test whose body finishes before its first yield (their hooks run natively). Residuals: the hooks still run at the coroutine's end — cleanup-before-verdict timing, the permanent carve-out; and before 12.5.43 / 13.4.6, which count a test twice when both its body and a hook fail, the second failure is reported in the block after the summary instead of being counted | ✅ a hook throw after a yield is replayed through the public `addError()` — the test errors with blocking's summary and exit code 2, natively-in-effect (before a yield it errors natively as always); a hook **skip** is a genuine skip on _PHPUnit_ 8/9 — upstream semantics, exit code 0 — and 0.x honors it: natively before a yield, via the late-skip replay after one. Joined producers' hooks are fully native there too |
-| `assertPostConditions()` and `#[PostCondition]` hook methods | ✅ exact — a test class customizing the post-condition phase (an overridden `assertPostConditions()`, or any `#[PostCondition]` method) has every one of its tests joined at the first yield, so _PHPUnit_ runs the phase after the finished body and a throwing hook fails/errors/skips the test natively, in both approaches; the phase is skipped when the body failed, even after a yield. Such a class's tests get no concurrency of their own — and, like every joined test, are flagged risky when they perform no assertions, exactly as in blocking mode — while every other test still overlaps with them. A class customizing nothing is untouched: _PHPUnit_ skips the empty default hook, so counit does not join | ✅ the automatic approach was always correct there, with full concurrency kept (the whole `runBare()` runs inside the coroutine, so the phase follows the finished body); the manual approach takes the same join fix, applied in `Counit::create()` and scoped to that approach — `@postCondition` annotations included, which exist upstream only as of _PHPUnit_ 9.1 (below that, _PHPUnit_ invokes `assertPostConditions()` directly and the annotation is inert, blocking mode included) |
+| `setUp()`, `assertPreConditions()`, `setUpBeforeClass()` / `#[BeforeClass]` | ✅ run outside the coroutines: serialized, no speedup. For `tearDownAfterClass()` / `#[AfterClass]` see the incompatible table | ✅ — but `setUp()` and `assertPreConditions()` run *inside* the test's coroutine there (concurrent, with speedup); only the class-level hooks are serialized. A `setUp()` that aborts after its own yield falls into the deferred post-yield reporting |
+| `tearDown()` / `#[After]` | ✅ automatic approach: run after the finished test body, and natively for a test whose `setUp()` threw or skipped. Manual approach: `tearDown()` runs at the body's first yield; register cleanup with `Counit::defer()` (see notes) | ✅ (`@after`) — fully native inside the coroutine, including when `setUp()` aborted |
+| A `tearDown()` / `#[After]` hook that throws or skips | ✅ blocking's summary and exit code, under the rules the installed _PHPUnit_ applies: an error or failure errors or fails the test; a skip or incomplete fails it up to 12.5.42 / 13.4.5 and is a skip or incomplete as of 12.5.43 / 13.4.6 (see notes). Residuals: before 12.5.43 / 13.4.6, when both the body and a hook fail, the second failure is listed after the summary instead of counted; after a yield the verdict is reported at the end of the run | ✅ a hook throw after a yield is replayed through the public `addError()` — the test errors with blocking's summary and exit code 2, natively-in-effect (before a yield it errors natively as always); a hook **skip** is a genuine skip on _PHPUnit_ 8/9 — upstream semantics, exit code 0 — and 0.x honors it: natively before a yield, via the late-skip replay after one. Joined producers' hooks are fully native there too |
+| `assertPostConditions()` / `#[PostCondition]` | ✅ exact in both approaches: every test of a class that overrides `assertPostConditions()` or has a `#[PostCondition]` method is joined at its first yield, so the phase follows the finished body and is skipped when the body failed. Other classes are not joined | ✅ automatic approach: exact with full concurrency (the whole `runBare()` runs inside the coroutine, so the phase follows the finished body). Manual approach: such a test is joined in `Counit::create()` — `@postCondition` annotations included, which exist only as of _PHPUnit_ 9.1 (below that, _PHPUnit_ invokes `assertPostConditions()` directly and the annotation is inert, blocking mode included) |
 | **Test doubles** | | |
-| Stubs (`createStub()`/`createMock()` without `expects()`) | ✅ never verified by _PHPUnit_, never joined — full concurrency kept, and their `willReturn()` configuration survives every yield | ✅ — but in the manual approach any registered double joins its test at the first yield (_PHPUnit_ 8/9 verify-and-reset every registered mock; without the join, a stub's `willReturn()` configuration was stripped mid-body, post-yield calls returning null), trading that test's own concurrency for correctness; the automatic approach keeps full concurrency |
-| Mock `->expects(...)` verification | ✅ exact — a test that has registered a mock carrying an invocation-count rule (`once()`, `exactly()`, `never()`, `atLeast()`, …) is joined at its first yield, so _PHPUnit_ verifies the truly finished body and classifies natively in both directions: an expectation satisfied only after a sleep/IO yield passes, and one violated after it fails. Before the fix, the premature verification not only false-failed late calls — it also silently **disarmed** a passing mock (verification strips the invocation mocker), letting a post-yield `never()` violation exit 0. Such a test gets no concurrency of its own; stubs and mocks without a count rule are never verified by _PHPUnit_ and are not joined, so they keep theirs. A mock created — or an `expects()` rule first configured — only **after** the first yield is invisible at the join decision and stays unverified (see notes) | ✅ the automatic approach delivers correct verdicts with full concurrency kept (the whole `runBare()`, verification included, runs inside the coroutine), and a post-yield violation — or a failed verification — is now replayed through the public `addFailure()`: a native failure with blocking's summary and exit code (see the late failure/error row); the manual approach takes the same join fix — deliberately wider there (**any** registered test double joins, `createStub()` included), since _PHPUnit_ 8/9 verify-and-reset every registered mock: even a matcher-less stub's `willReturn()` configuration used to be stripped at the first yield |
+| Stubs (`createStub()`, `createMock()` without `expects()`) | ✅ never joined; their configuration survives every yield | ✅ automatic approach: full concurrency. Manual approach: any registered double joins its test at the first yield, because _PHPUnit_ 8/9 verify and reset every registered mock at that point (without the join a stub's `willReturn()` configuration would be stripped mid-body, post-yield calls returning null) |
+| Mock `->expects(...)` verification | ✅ exact in both directions — an expectation satisfied, or violated, only after a yield: a test with a registered mock that carries an invocation-count rule (`once()`, `exactly()`, `never()`, `atLeast()`, …) is joined at its first yield. Residual: a mock created, or an `expects()` rule first configured, after the first yield is never verified, so a violation goes unnoticed (see notes) | ✅ automatic approach: correct verdicts with full concurrency (the whole `runBare()`, verification included, runs inside the coroutine); a violation or failed verification after a yield is replayed through the public `addFailure()`, with blocking's summary and exit code. Manual approach: a test with **any** registered test double is joined (`createStub()` included), since _PHPUnit_ 8/9 verify and reset every registered mock |
+| Sealed test doubles; `withParameterSetsInOrder()` / `withParameterSetsInAnyOrder()` | ✅ exact (measured on _PHPUnit_ 13.4.8 and 13.5): a parameter-set expectation needs `expects()`, so its test is joined; a call a sealed double does not allow throws at call time and is reported like any failure after a yield. Not measured: the `requireSealedMockObjects` check (13.4) for a test that is not joined | — (test doubles cannot be sealed and have no parameter sets on _PHPUnit_ 8/9) |
 | **Test outcomes and diagnostics** | | |
-| Exit code as the pass/fail signal | ✅ authoritative (failures after a yield force a non-zero exit) | ✅ |
-| A test **failure or error** after the first yield | ✅ for a body assertion/exception or a `Counit::defer()` cleanup on a non-joined path, reported with blocking _PHPUnit_'s exact summary, listings and exit code: the verdict cannot be made native (the Throwable only exists once _PHPUnit_ already reported the test as passed), so _counit_ replays it through _PHPUnit_'s own `Test\Failed`/`Test\Errored` event at the end of the run, once every coroutine has drained — classification is upstream's own rule (an assertion-level Throwable, or an exception of a type the test registered with `registerFailureType()`, fails the test with its comparison diff; anything else errors it), the listing shows the real message and location (data-provider identity included), `FAILURES!`/`ERRORS!` and the native exit code (1/2) match blocking mode, and the JUnit report gets the real `<failure>`/`<error>` element with recomputed aggregates. The old end-of-run STDERR block remains only as the fail-soft path (changed _PHPUnit_ internals, or no test object in scope), still forcing a non-zero exit code. Residuals: the test's internally recorded status stays "passed" (inert: the summary, the listings, the exit code, the JUnit report and the result cache all carry the real verdict), `--stop-on-failure`/`--stop-on-error` cannot react to a verdict learned after the run (moot in practice: an active `--stop-on-*` option joins every test — see the verdict-sequencing row), the late F/E progress markers trail the progress line, the listings' late entries carry a couple of counit frames in their stack traces, and a failed `assert()` (`AssertionError`) counts one assertion less than in blocking mode (_PHPUnit_ adds one when it catches it) | ✅ same fix, on that branch's seams: each deferred verdict (its TestCase object stashed at deferral time, under collision-free keys) is replayed through the public `TestResult::addFailure()`/`addError()` — upstream's own classification — and _JunitXmlCorrector_ writes the `<failure>`/`<error>`/`<skipped>` elements the _PHPUnit_ 8/9 JUnit listener no-ops on for late verdicts, with recomputed aggregates. This also retired that branch's old post-yield reporting model (deferred block + exit 1): a post-yield error now exits 2, exactly as blocking — the automatic approach's post-yield mock violations and converted diagnostics included. Residual: a late error's listing prints an unfiltered stack trace (and late failure/skip listings gain a couple of counit frames) |
-| A diagnostic triggered **after** a test's first yield | ✅ exact for deprecations, warnings and notices — _counit_ registers a converting error handler of its own for exactly the windows _PHPUnit_'s own cannot cover (while the coroutine _PHPUnit_ runs on is suspended) and hands what it catches to _PHPUnit_'s own `ErrorHandler` at trigger time, so attribution, `@`-suppression, the baseline, `#[IgnoreDeprecations]`, the deprecation filters and the issue-trigger classification are all _PHPUnit_'s own: the summary counts, the `--display-*` listings (incl. the per-test "Triggered by" blocks), a generated or consumed baseline and the `--fail-on-deprecation`/`-warning`/`-notice` exit codes all match a blocking run exactly, in both approaches. A post-yield `E_USER_ERROR` — which used to KILL the run with exit code 255 — now aborts the body through _PHPUnit_'s own throw, and the replayed `Test\Errored` (see the late failure/error row) errors the test with blocking's exact summary and exit code 2. The per-test progress marker (`D`/`W`/`N`) is printed before a late diagnostic happens and stays a `.`, late diagnostics sort at the end of their listing section, and `--stop-on-deprecation` and friends cannot react to one (moot in practice: an active `--stop-on-*` option joins every test — see the verdict-sequencing row) | ✅ same fix, in both approaches (both shared the divergence — on _PHPUnit_ 8/9 the converting handler is registered by `TestResult::run()` **outside** `runBare()`, and since that line converts diagnostics into **exceptions**, the loss was a silent false pass: blocking `Errors: N` exit 2 → `OK` exit 0): _counit_'s delegating handler hands each post-yield diagnostic to _PHPUnit_'s own converting handler, which throws the exact `Error\*` exception at the trigger site — the aborted body's Throwable is then replayed through the public `addError()` (see the late failure/error row), so the `ERRORS!` summary, the listings and exit code 2 match blocking exactly. Pre-yield conversion and `@`-suppression stay native; a run with every `convert*ToExceptions` setting off converts nothing, as in blocking |
-| PHPUnit's error/exception-handler snapshot | ✅ the "test … did not remove its own error/exception handlers" risky checks are exact for every test whose yields counit can observe — the handler stacks are process-global under Swoole (unlike the output-buffer stack, which Swoole does isolate), so counit lifts each coroutine's own handlers off the shared stack while it is suspended and puts them back when it resumes. A test's handler therefore survives its own sleep/IO yield, _PHPUnit_'s snapshot/restore sees only the baseline, and the verdict — all four messages — is reported against the test that actually leaked: natively when it never yielded, through an end-of-run risky event otherwise (`Risky: N` and `--fail-on-risky` exact). No join, no serialization. A coroutine resumed at a point counit cannot observe (hooked network/DB IO, a fully-qualified `\sleep()`, a test class in the global namespace) is left to the previous behavior — silence, never a false accusation — and late verdicts sit at the end of the risky listing, so `--stop-on-risky` cannot react to them (moot in practice: an active `--stop-on-*` option joins every test — see the verdict-sequencing row) | — the check does not exist on _PHPUnit_ 8/9 |
+| Exit code as the pass/fail signal | ✅ authoritative: a failure after a yield gives a non-zero exit code | ✅ |
+| A test failure or error after the first yield | ✅ blocking's summary, listings (message, location, data set), `FAILURES!`/`ERRORS!`, exit code and JUnit `<failure>`/`<error>` elements, for a body assertion or exception and for a `Counit::defer()` cleanup; reported at the end of the run. Residuals: a failed `assert()` (`AssertionError`) counts one assertion less than in blocking mode (not re-measured); `transformException()` is not applied to an error thrown after the first yield: the listing shows the original exception; the shared residuals of late verdicts (see notes). A failure or error that cannot be replayed is printed after the summary and forces a non-zero exit code | ⚠️ blocking's summary, listings and exit code for a failure or error (a post-yield error exits 2), the automatic approach's post-yield mock violations and converted diagnostics included: each deferred verdict is replayed through the public `TestResult::addFailure()`/`addError()`, and _JunitXmlCorrector_ writes the `<failure>`/`<error>`/`<skipped>` elements with recomputed aggregates. Residual: a late error's listing prints an unfiltered stack trace (and late failure/skip listings gain a couple of counit frames). A _PHPUnit_ warning (`addWarning()`, a deprecated assertion method) of an automatic-approach test that yielded is reported as a warning, exit code unchanged; in the manual approach a warning added after the first yield is not reported |
+| A deprecation, warning or notice triggered after the first yield | ✅ exact summary counts, `--display-*` listings, baseline, `#[IgnoreDeprecations]`, `@`-suppression and `--fail-on-deprecation`/`-warning`/`-notice` exit codes, in both approaches. A post-yield `E_USER_ERROR` errors the test (exit code 2). Residual: the test's own progress marker stays `.` (see notes) | ✅ both approaches: _counit_'s delegating handler hands each post-yield diagnostic to _PHPUnit_'s own converting handler, which throws the exact `Error\*` exception at the trigger site; the aborted body's Throwable is reported as a late error (see the row above), so the `ERRORS!` summary, the listings and exit code 2 match blocking. Pre-yield conversion and `@`-suppression stay native; a run with every `convert*ToExceptions` setting off converts nothing, as in blocking |
+| Risky check "This test does not define a code coverage target" (`requireCoverageMetadata`) | ✅ exact summary, risky listing and `--fail-on-risky` exit code, without a join. Residuals: for a test that fails, errors, skips or goes incomplete only after its first yield, the `R` progress marker printed at that yield stays, and TeamCity and Open Test Reporting output received the verdict when it was emitted (not measured) | ⚠️ `forceCoversAnnotation` (_PHPUnit_ 9; no effect on 8.0): a test without `@covers` that fails, errors, skips or goes incomplete only after its first yield is flagged risky as well, and a yielding test without assertions is listed with both risky messages |
+| Risky check "This test does not contribute to code coverage" (`--require-coverage-contribution`) | ✅ (_PHPUnit_ 13.2+) exact while code coverage is collected: every test is then joined, so the coverage window _PHPUnit_ checks spans the whole test and only a test that executes no covered line is reported. The run is serialized (STDERR notice). A run that collects no coverage is not joined: _PHPUnit_ does not check there | — (introduced in _PHPUnit_ 13.2) |
+| `onNotSuccessfulTest()` | ✅ called once for every test that fails, errors, skips or goes incomplete, also after the first yield, in both approaches. Residual: inside a call for a verdict reached after a yield, `status()` reports the test as passed | ✅ called in both approaches with the real Throwable, for a failure, error, skip or incomplete: natively inside the coroutine in the automatic approach; by _counit_, once per test, in the manual approach, where what the hook throws becomes the verdict |
 | **Running tests: selection and execution control** | | |
-| Test selection: `--filter`, `--testsuite`, `--group` | ✅ (`#[Group]` and `--exclude-group` included) | ✅ |
-| `--order-by` (start order); `#[TestDox]` naming | ✅ | ✅ |
+| Test selection: `--filter`, `--testsuite`, `--group` | ✅ `#[Group]` and `--exclude-group` included; as of _PHPUnit_ 13.2 also test IDs (`--run-test-id`, `--test-id-filter-file`, `--list-test-ids`) | ✅ |
+| `--order-by` (start order); `#[TestDox]` naming | ✅ `duration-descending` (_PHPUnit_ 13.2+) and `--random-seed` (13.5) included | ✅ |
 | `--fail-on-risky` / `--fail-on-incomplete` / `--fail-on-skipped` | ✅ | ✅ |
-| Verdict sequencing: the `--stop-on-*` family | ✅ exact — `--stop-on-defect`/`-error`/`-failure`/`-warning`/`-risky`/`-deprecation`/`-notice`/`-skipped`/`-incomplete`, threshold forms included: these options make _PHPUnit_ decide before each test, from the verdicts it has so far, whether to start it at all; under _counit_ a post-yield verdict used to exist only once the whole loop had finished, so the run never stopped (only pre-yield failures could). While any `--stop-on-*` option is active, every test is joined at its first yield: each verdict is native and final before the next scheduling decision, and the run stops exactly where blocking stops — identical summaries and exit codes. The run serializes for the duration (STDERR notice): sequencing verdicts is inherently serial | ✅ same join fix (the seven `--stop-on-*` flags of _PHPUnit_ 8/9; the state is read lazily from the first test's `TestResult` via fail-soft reflection — that branch has no configuration seam) |
-| Process isolation | ✅ exact semantics for `#[RunInSeparateProcess]`, `#[RunTestsInSeparateProcesses]` and `--process-isolation` — including through the Composer bin proxy (`vendor/bin/counit`, how every consumer runs it): the `counit` entry script registers itself in PHPUnit's isolation exclude list, so a global-state-preserving isolated child no longer replays and re-executes it (formerly every such test errored with "ended unexpectedly", or worse — see notes). But no speedup, and each isolated test serializes the run | ✅ (annotations) — same exclude-list registration, under both of its PHPUnit spellings (`__PHPUNIT_ISOLATION_EXCLUDE_LIST` as of _PHPUnit_ 9.3, `__PHPUNIT_ISOLATION_BLACKLIST` since 8.0.0), and more load-bearing there: _PHPUnit_ 8/9 default `preserveGlobalState` to **true**, so formerly *any* isolated test run through `vendor/bin/counit` made the child re-run the whole suite, recursively — the run hung, spawning processes without bound |
-| `#[BackupGlobals]` / `#[BackupStaticProperties]` / `#[WithEnvironmentVariable]` | ✅ exact — the `backupGlobals`/`backupStaticProperties` configuration, the `Exclude*FromBackup` attributes and `--strict-global-state` are covered too: a test PHPUnit brackets with a global-state snapshot is joined at its first yield, and every other test's coroutine is drained **before** its snapshot is taken, so PHPUnit's own snapshot/restore covers the real test body with nothing else running. Such a test gets no concurrency of its own and awaits everything already in flight; every other test still overlaps. A run configured with `backupGlobals="true"` / `--globals-backup` (or the static-properties equivalent) therefore serializes completely (STDERR notice). `#[BackupGlobals(false)]` cannot override a configuration-level `true` — upstream _PHPUnit_ behavior, mirrored | ✅ same drain-and-join fix (annotations `@backupGlobals`/`@backupStaticAttributes`; `#[WithEnvironmentVariable]` does not exist on _PHPUnit_ 8/9) — the failure profile it fixes differs: the whole `runBare()` runs inside the coroutine there, so the test's own isolation was already correct, but the snapshot spanned its entire concurrent lifetime and the restore reverted every overlapping test's global writes. No serialized-run STDERR notice on 0.x |
-| `--enforce-time-limit` | ✅ exact, `--default-time-limit` and `#[Small]`/`#[Medium]`/`#[Large]` included — every test is joined at its first yield while the option is active, so PHPUnit times the real `runBare()` and reports a timeout natively (risky verdict, `--fail-on-risky` honored), in both approaches. The run is serialized for the duration: with the option, counit gives PHPUnit's timings and PHPUnit's speed (a STDERR notice announces this). Needs `ext-pcntl`, as under plain _PHPUnit_; marginally more lenient at the exact boundary (see notes) | ✅ same join fix (with `@small`/`@medium`/`@large` annotations) — PHPUnit 8/9's identical `pcntl_alarm()` guard over `runBare()` then times and reports natively; the risky verdict carries php-invoker's "Execution aborted" message, and the aborted test is flagged risky twice there (the abort plus its missing assertions) |
-| `--repeat` / `--retry` | ✅ exact — the same verdict-sequencing join: `--repeat N` stops a test's repetitions at its first failure (the remaining ones are skipped, as in blocking mode), and `--retry N` re-attempts a test that failed only after its yield until its first success — precisely the flaky post-yield shape the flag exists for, which used to be a silent no-op (the test was recorded as passed at its first yield, so no retry ever fired). Serialized run, STDERR notice. Both options exist only as of _PHPUnit_ 13; neither is on the 12.5 line | ⚠️ `--repeat` runs in blocking mode there — correct, but without speedup; `--retry` does not exist on _PHPUnit_ 8/9 |
-| `--timeout` (time limit for the whole run) | ✅ exact — the same verdict-sequencing join: while the option is active every test is joined at its first yield, so _PHPUnit_'s deadline check (as each test finishes) and its alarm see each test's real end, and the run stops with its message and exit code 124 exactly as in blocking mode; it used to have no effect at all. The run serializes (one STDERR notice) | — (introduced in _PHPUnit_ 13.4) |
+| `--stop-on-*` | ✅ exact for all nine options and, as of _PHPUnit_ 13.2, their threshold forms: the run stops where blocking stops, with the same summary and exit code. While one is active every test is joined: the run is serialized (STDERR notice) | ✅ the seven `--stop-on-*` flags of _PHPUnit_ 8/9: every test is joined while one is active (the state is read from the first test's `TestResult` via fail-soft reflection — that branch has no configuration seam) |
+| Process isolation | ✅ exact for `#[RunInSeparateProcess]`, `#[RunTestsInSeparateProcesses]` and `--process-isolation`, also through the Composer bin proxy (`vendor/bin/counit`). No speedup: an isolated test runs blocking in its child process and holds the whole run while it does | ✅ (annotations) also through `vendor/bin/counit`: the script registers itself in the exclude list under both of its _PHPUnit_ spellings (`__PHPUNIT_ISOLATION_EXCLUDE_LIST` as of _PHPUnit_ 9.3, `__PHPUNIT_ISOLATION_BLACKLIST` since 8.0.0). This matters more there: _PHPUnit_ 8/9 default `preserveGlobalState` to **true**, and without the registration any isolated test run through the bin proxy makes the child re-run the whole suite, recursively. An isolated test that also carries `@backupGlobals` / `@backupStaticAttributes` takes its snapshot in the child and is not joined |
+| `#[BackupGlobals]` / `#[BackupStaticProperties]` / `#[WithEnvironmentVariable]` | ✅ exact — the `backupGlobals`/`backupStaticProperties` configuration, the `Exclude*FromBackup` attributes and `--strict-global-state` included. Such a test waits for the tests in flight, then runs joined; when the configuration backs up every test, the run is serialized (STDERR notice) | ✅ (annotations `@backupGlobals`/`@backupStaticAttributes`; `#[WithEnvironmentVariable]` does not exist on _PHPUnit_ 8/9): such a test waits for the tests in flight, then runs joined, so its snapshot/restore pair does not span — and revert — other tests' global writes. No serialized-run STDERR notice on 0.x |
+| `--enforce-time-limit` | ✅ same verdicts as plain _PHPUnit_ (risky, `--fail-on-risky` honored) in both approaches, `--default-time-limit` and `#[Small]`/`#[Medium]`/`#[Large]` included. Every test is joined while the option is active: serialized run, STDERR notice. Needs the `pcntl` extension, as under plain _PHPUnit_; without it nothing is enforced and no test is joined. A test waiting in a hooked sleep or IO call is aborted at its limit, as in blocking mode (Swoole 6.1+; on Swoole 5.1 when the call returns, with the same verdict). Residual: a body that catches `Swoole\Coroutine\CanceledException` and goes on is not flagged, and one that catches `\Throwable` sees that class instead of _PHPUnit_'s exception (see notes) | ✅ (with `@small`/`@medium`/`@large` annotations) every test is joined, so _PHPUnit_ 8/9's `pcntl_alarm()` guard over `runBare()` times and reports natively; the risky verdict carries php-invoker's "Execution aborted" message, and the aborted test is flagged risky twice there (the abort plus its missing assertions). A test inside a hooked sleep or IO call at its limit is aborted when that call returns, not at the limit |
+| `--repeat` / `--retry`; `#[Repeat]` / `#[Retry]` | ✅ exact (_PHPUnit_ 13.3+), `failureThreshold` included. The options join every test: serialized run, STDERR notice. The attributes join only their own test; a `#[Retry]` test also waits for the tests in flight before its first attempt. Not measured: a coroutine that a failed attempt started itself and left running into the next attempt | ⚠️ `--repeat` runs in blocking mode there — correct, but without speedup; `--retry` and the attributes do not exist on _PHPUnit_ 8/9 |
 | **Reports, caches and CLI plumbing** | | |
-| Code coverage — the **aggregate** report | ✅ exact for `--coverage-text`/`-html`/`-clover`/`-cobertura`/`-php`, the numbers coverage gates read — post-yield test code executes during _counit_'s end-of-run drain, outside every per-test coverage window, so the aggregate used to lose those lines silently (measured: 70% of lines under blocking _PHPUnit_ vs 30% under _counit_, for a fixture whose second half runs after a sleep — wrong exactly on the IO-adjacent code this package exists for). _counit_ now opens one coverage window of its own around the drain; the aggregate is a union over all windows, so it matches a blocking run exactly, with full concurrency kept. Per-test **attribution** stays wrong by construction: drain-collected lines land under a synthetic id, and lines a coroutine happens to run while a joined test's window is open are attributed to that test — do not rely on `--coverage-xml`'s per-test data (see notes) | ✅ same drain-window fix, via the public `TestResult::getCodeCoverage()`; note _PHPUnit_ 8/9 HONOR coverage annotations (unlike 10+), so a `@coversNothing` test contributes nothing there — in blocking mode too — and _PHPUnit_ 8 spells the filter option `--whitelist` |
-| Result cache / `--order-by=defects` / `--order-by=duration` | ✅ exact where it used to be silently corrupted: _PHPUnit_ persists its test-run history file before _counit_'s drain, so a test failing only after its first yield was recorded as a pass — actively **erasing** a defect a previous (e.g. blocking) run had written, losing exactly the tests `--order-by=defects` exists to front-load — and every recorded duration was time-to-first-yield. _counit_ now re-persists the file once every coroutine has drained: the replayed late verdicts (failures, errors, skips, incompletes, risky) land in the defect map exactly as blocking records them, and the times are replaced with each test's measured wall-clock duration (approximate under concurrency, of blocking's magnitude — see the per-test reporting row). Residual: a test skipped after its first yield keeps a 0-second `times` entry where blocking records none (functionally identical for `--order-by=duration` — an absent entry also sorts as 0) | ✅ exact there with no re-persist needed: the deferred-verdict replays notify the cache extension's listener adapter like native verdicts, and the cache persists only after _counit_'s hook — the defect maps match blocking byte for byte; the times are overwritten with measured wall-clock durations before that persist (blocking _PHPUnit_ 8/9 record skipped tests' times too, so none are excluded). _PHPUnit_ 8 serializes the cache as an object where 9 writes JSON — corrected identically |
-| Invocations that run no tests | ✅ `--version`/`--help`/`--list-*` commands, unknown options, a missing test file or configuration: byte-identical to plain _PHPUnit_ — output and exit code. _PHPUnit_ finishes these by calling `exit()` directly, which Swoole intercepts inside a coroutine: the run used to die with a bogus "An error occurred inside PHPUnit" block, exit code 255 and a raw fatal backtrace (`./counit --version` alone did). _counit_ now routes invocations that run no tests through its plain blocking branch — detected through _PHPUnit_'s own CLI parser and configuration-file finder (`-c <dir>` resolves like upstream and stays concurrent), positively identified only, so a real run can never silently lose its concurrency — and catches the intercepted exit for anything discovered later. Residual: a bail-out discovered only after the XML configuration is loaded (malformed XML, missing bootstrap, a nonexistent test-suite directory) keeps its clean message but exits 255 with _PHPUnit_'s crash block, where blocking exits 1 or 2 | ✅ same class of crash, smaller fix: nothing re-classifies the bail-out on _PHPUnit_ 8/9, so unwrapping the intercepted `Swoole\ExitException`'s status restores byte-identical output and exit codes with no pre-flight routing (a missing test file fatals upstream on _PHPUnit_ 8.0 — in plain _PHPUnit_ and _counit_ alike) |
+| Code coverage: the aggregate report | ✅ exact lines, methods, classes and percentages for `--coverage-text`/`-html`/`-clover`/`-cobertura`/`-php`, with full concurrency. For per-test data see the incompatible table | ✅ exact, via the public `TestResult::getCodeCoverage()`; _PHPUnit_ 8/9 honor coverage annotations (unlike 10+), so a `@coversNothing` test contributes nothing there — in blocking mode too — and _PHPUnit_ 8 spells the filter option `--whitelist` |
+| Result cache; `--order-by=defects` / `--order-by=duration` | ✅ (the test-run history as of _PHPUnit_ 13.3) verdicts reported after a yield are recorded as defects, and the recorded times are each test's measured wall-clock duration (approximate under concurrency); `--do-not-record-test-run-history` is honored. Residual: where _PHPUnit_ records no duration for a skipped test (the test-run history), a test skipped after its first yield has a 0-second entry, where blocking keeps the duration an earlier run measured, or none | ✅ exact there with no re-persist needed: the deferred-verdict replays notify the cache extension's listener adapter like native verdicts, and the cache persists only after _counit_'s hook — the defect maps match blocking (only the key order of `defects` differs); the times are overwritten with measured wall-clock durations before that persist (blocking _PHPUnit_ 8/9 record skipped tests' times too, so none are excluded). _PHPUnit_ 8 serializes the cache as an object where 9 writes JSON — corrected identically |
+| TestDox output (`--testdox`, `--testdox-summary`, `--testdox-html`, `--testdox-text`) | ✅ exact rows, verdicts and diagnostics reported after a yield included. Residuals: a diagnostic a test triggers after its first yield while another test is being joined marks the joined test's row; the details under a row can carry _counit_ frames | ⚠️ a test with a failure, error, skip, incomplete or risky verdict reported after its first yield shows ✔, and the closing summary of non-successful tests lists each such verdict under the name of the last test that ran. Summary line, listings and exit code are exact |
+| Compact output (`--compact`) | ✅ (_PHPUnit_ 13.2+) the `--- FAILURE:`/`--- ERROR:` records, the summary line and the exit code match a blocking run, verdicts reported after a yield included (ordered by completion, with _counit_ frames). The `--- OUTPUT:` record follows the unexpected-output row of the incompatible table | — (introduced in _PHPUnit_ 13.2) |
 
 ## Incompatible features
 
 | Feature | Counit 1.x | Counit 0.x |
 |---|---|---|
+| **Writing tests** | | |
+| The assertion total a run reports | ⚠️ exact, with two exceptions: assertions a test performs while a class-level hook (`setUpBeforeClass()`, `tearDownAfterClass()`, `#[BeforeClass]`, `#[AfterClass]`) waits on a sleep/IO call of its own are missing from the total, and a failed `assert()` after the first yield counts one assertion less (not re-measured; see notes) | ⚠️ same exception: assertions other tests perform while a `setUpBeforeClass()` / `tearDownAfterClass()` sleeps or does network IO are missing from the total; verdicts and the exit code are unaffected |
+| `exit()` called from a test | ⚠️ a non-zero exit code in both modes, by different routes: plain _PHPUnit_ ends the run at once ("Premature end of PHP process", exit code 2, no summary); under _counit_ that one test errors (`Swoole\ExitException`), the other tests still run and the summary is printed (`ERRORS!`, exit code 2) | ⚠️ plain _PHPUnit_ 8/9 end silently with the test's exit status and no summary; under _counit_ the test errors with `Swoole\ExitException`, the remaining tests run, and the run exits with code 2 |
+| **Fixtures and hooks** | | |
+| `tearDownAfterClass()` / `#[AfterClass]` | ⚠️ run once the class's last test has **started**, not finished: tests of the class still waiting on a sleep/IO call resume after them (see notes) | ⚠️ same (`@afterClass` included), in both approaches: tests of the class still in flight see the torn-down fixture |
 | **Test outcomes and diagnostics** | | |
-| Risky check "This test did not perform any assertions" (and its mirror, "…is not expected to perform assertions but performed N assertions") | ⚠️ exact for every test that never yields (the up-front assertion credit is declined once the body is known finished, so PHPUnit reaches the verdict natively, at the right moment) and for every yielding test whose yields counit can observe (`sleep()`/`usleep()` in a namespaced test class, `Counit::sleep()`): those verdicts are emitted at the end of the run through _PHPUnit_'s own risky event — they appear in the risky listing with the right location, count into `Risky: N`, and `--fail-on-risky` exits 1 exactly as in blocking mode. A test resumed at a point counit cannot observe (hooked network/DB IO, a fully-qualified `\sleep()`, a test class in the global namespace) has an untrustworthy per-test tally and is deliberately **not** reported — silence, never a false accusation. This carve-out is closed by construction, not by choice: deciding it would require observing every coroutine switch, and Swoole exposes no such hook to PHP code (`Coroutine::set()`/hook flags are configuration, `Coroutine::defer()` fires only at coroutine end, `declare(ticks)` is per-file in *user* code, and a per-coroutine assertion counter would mean patching _PHPUnit_ itself). `--stop-on-risky` cannot react to a verdict reached after the run (moot in practice: an active `--stop-on-*` option joins every test — see the verdict-sequencing row), and the deferred verdicts sit at the end of the risky listing | ⚠️ same fix, on that branch's seams (the mirror check reads "annotated with `@doesNotPerformAssertions` but performed N assertions" there): the deferred verdicts are handed to the public `TestResult::addFailure()`, and a stray `R` progress character may trail the progress line — _PHPUnit_ 8/9's printer echoes late verdicts |
-| The "test printed unexpected output" check and JUnit `system-out`, for **post-yield** output of a test that registers no output expectation | ⚠️ exact while `--disallow-test-output` is active — counit then joins every test, so _PHPUnit_ sees the complete output and reports the risky verdict natively; the run serializes for the duration (STDERR notice). Without the option, such a test's post-yield output goes to the terminal in one batch instead of into _PHPUnit_'s buffer — visible, but absent from the unexpected-output annotation and `--log-junit`'s `system-out`. A test leaving its own output buffer open is likewise only reported natively when it is joined | ⚠️ never reported; in the automatic approach the post-yield stray output is swallowed by the coroutine-local buffer rather than printed |
-| Risky check "This test does not define a code coverage target" (`requireCoverageMetadata`) | ⚠️ a test without a coverage target that fails, errors or skips only **after** its first yield is flagged risky as well — _PHPUnit_ runs the check at the first yield, when the test still looks passed, while blocking mode exempts such tests; with `--fail-on-risky` the run then fails | ⚠️ same with `forceCoversAnnotation` ("This test does not have a @covers annotation but is expected to have one") |
-| `onNotSuccessfulTest()` | ⚠️ not called for a failure or error reported **after** the first yield (the verdict is replayed as an event once the test object is done); called as usual for one before it | ✅ called — the whole `runBare()` runs inside the coroutine, so the hook fires with the real Throwable |
-| **Reports and artifacts** | | |
-| Per-test reporting: per-testcase assertion counts and durations in `--log-junit`/`--log-otr` XML | ⚠️ JUnit counts are corrected via segment accounting: exact whenever the test's yields are observable (sleep()/usleep() in a namespaced test class, Counit::sleep()); a yield counit cannot observe (hooked network IO, a fully-qualified `\sleep()`, a test class in the global namespace) leaves that test's count too low — never another test's too high. JUnit **verdicts** are exact: a post-yield failure/error/skip gets its real `<failure>`/`<error>`/`<skipped>` element and the testsuite `failures`/`errors`/`skipped` aggregates are recomputed to match (see the late-verdict rows). JUnit **durations** are rewritten with each test's measured wall-clock time (_PHPUnit_'s own telemetry only ever sees time-to-first-yield for a non-joined test — 0.001s for a 1s test); approximate under concurrency (a coroutine also waits its turn while others run) but of blocking's magnitude, with the testsuite `time` aggregates recomputed as blocking's per-test sums. `--log-otr` is not corrected at all — counts or verdicts: its writer streams through `XMLWriter` straight to the report file while the run is still going, so there is no buffered document left to correct at the end (fixing it would mean re-parsing and rewriting the finished file). No other output surface (CLI, TestDox, TeamCity) shows per-test assertion counts at all | ⚠️ same JUnit count correction (segment accounting; exact for observable yields, own count too low otherwise); JUnit **verdicts** and **durations** are corrected there too (see the late-verdict and result-cache rows); `--log-otr` does not exist on 0.x |
-| Code coverage: per-test **attribution** (`--coverage-xml` per-test data; `#[CoversClass]`/`#[CoversFunction]` target filtering of concurrent tests) | ⚠️ wrong by construction — the aggregate report is exact (see the compatible table), but which test a covered line is credited to depends on whose coverage window happened to be open when the coroutine ran it | ⚠️ same |
-| TestDox output (`--testdox`) for verdicts reported after a yield | ⚠️ a test that fails after its first yield shows ✔, and a late error or skip gets a second row; the summary, the listings and the exit code are exact | ⚠️ late verdicts show ✔ |
+| Risky check "This test did not perform any assertions" | ⚠️ exact for a test that never yields, and for one whose yields _counit_ can observe (`sleep()`/`usleep()` in a namespaced test class, `Counit::sleep()`): reported at the end of the run, with the risky listing, `Risky: N` and the `--fail-on-risky` exit code of a blocking run. A test resumed at a yield _counit_ cannot observe (hooked network/DB IO, a fully-qualified `\sleep()`, a test class in the global namespace) is **not reported**. The mirror check ("… is not expected to perform assertions but performed N assertions") follows the same rule | ⚠️ same rule (the mirror check reads "annotated with `@doesNotPerformAssertions` but performed N assertions" there): the late verdicts are handed to the public `TestResult::addFailure()`, and their `R` progress character trails the progress line. A manual-approach test without an assertion credit that errors or skips only after its first yield is flagged as well |
+| Risky check "… did not remove its own error/exception handlers" | ⚠️ exact for a test that never yields and for one whose yields _counit_ can observe, without a join; a handler a test registers survives its own yields. For a test with a yield _counit_ cannot observe (see notes), _PHPUnit_'s own check at the first yield stands: a handler that is registered before that yield is reported, also when the test removes it afterwards, and one registered after it is not reported | — the check does not exist on _PHPUnit_ 8/9 |
+| Output a test prints after its first yield without an output expectation | ⚠️ exact while `--disallow-test-output` is active: every test is joined, so the run is serialized (STDERR notice). Without the option the output is printed in one batch when the body ends and written to JUnit's `system-out`, but not reported as unexpected output: no risky verdict, and it is absent from the Open Test Reporting log and from the compact output's `--- OUTPUT:` record; with `--json` (_PHPUnit_ 13.5) it precedes the JSON document on STDOUT, which then does not parse | ⚠️ never reported; in the automatic approach the post-yield stray output is swallowed by the coroutine-local buffer rather than printed |
+| **Running tests: selection and execution control** | | |
+| `--timeout` | ⚠️ (_PHPUnit_ 13.4+, a time limit for the whole run; needs the `pcntl` extension and Swoole 6.1+) exact when the limit passes while a test's body runs or between two tests: every test is joined (serialized run, STDERR notice), and a test still running at the limit is aborted there, also in a hooked sleep or IO call, in both approaches. Its `finally` blocks, `Counit::defer()` cleanups and `tearDown()` run, no further test starts, and the run ends with _PHPUnit_'s message, summary and exit code 124. Differences: a hooked sleep or IO call in `setUp()`, a before-class hook or a data provider is not interrupted — the run ends when the call returns, and on _PHPUnit_ 13.5 the watchdog kills it five seconds after the limit (exit code 137, no summary); on _PHPUnit_ 13.5 an aborted test that runs on for more than two seconds (slow cleanup, or it catches the abort) gets its summary only when it ends, followed by a _PHPUnit_ crash block and exit code 255, where blocking mode stops two seconds after the limit with 124; the body is aborted with `Swoole\Coroutine\CanceledException`, so one that catches that class and goes on is reported as passed; the aborted test's stack trace shows _counit_'s join | — (introduced in _PHPUnit_ 13.4) |
+| `SIGINT` (Ctrl+C) | ⚠️ (needs the `pcntl` extension and Swoole 6.1+; measured on _PHPUnit_ 13.4.8 and 13.5) the run ends as soon as in blocking mode, with "Test execution was interrupted by a signal.", its summary and the same exit code (130 as of _PHPUnit_ 13.5): the sleep each test is in is ended once and the test continues from there; a test in IO finishes it first, as in blocking mode. Differences: tests run concurrently, so every test already started is reported (`Tests: 4` where blocking mode reports `Tests: 3`; identical while a run-level join such as `--stop-on-*` is active); a **second** `SIGINT` does not end the process at once — in a concurrent run it ends when the tests in flight have finished, with a _PHPUnit_ crash block and exit code 255; in a joined run it ends at once, with the running test reported as an error (`Swoole\ExitException`) and exit code 2 on _PHPUnit_ 13.4, or a crash block and exit code 255 on 13.5 | ✅ _PHPUnit_ 8/9 install no handler: the process is killed at once without a summary, with and without _counit_ |
+| **Reports, caches and CLI plumbing** | | |
+| Per-test assertion counts and durations in `--log-junit` | ⚠️ counts are exact when the test's yields are observable; a yield _counit_ cannot observe leaves that test's count too low, never another test's too high. Verdict elements and the testsuite aggregates are exact. Durations are each test's measured wall-clock time: approximate under concurrency, of blocking's magnitude | ⚠️ same counts (exact for observable yields, own count too low otherwise); JUnit **verdicts** and **durations** are corrected there too. A test without a coroutine that waits on the coroutine _PHPUnit_ runs on (a fully-qualified `\usleep()`) is undercounted the same way |
+| Open Test Reporting log (`--log-otr`) | ❌ not corrected: each test that yields without being joined is written with the count, duration and `SUCCESSFUL` status it had at its first yield, and a verdict reported later is an extra entry after the suites have closed. `--log-events-text` likewise lists the events of such a verdict after `Test Runner Execution Finished` (see notes) | — (does not exist on _PHPUnit_ 8/9) |
+| TeamCity output (`--teamcity`, `--log-teamcity`) | ⚠️ every message of a blocking run is written (plus, not measured, the risky message of a verdict _counit_ withdraws, see notes), but a test is closed by `testFinished` at its first yield: the `testFailed` or `testIgnored` of a later verdict follows at the end of the stream, after the `testSuiteFinished` messages, and each `duration` is the time to the first yield. A consumer that attaches a message to the open test, such as an IDE, can show such a test as passed. Summary and exit code are exact | ⚠️ same messages as plain, but a late `testFailed` / `testIgnored` follows the `testSuiteFinished` of its class, a late skip gets a second `testStarted` / `testFinished` pair, durations are the time to the first yield, and a late skip adds its assertion credit to the summary total |
+| Result of the test run in JSON format (`--json`, `--log-json`) | ⚠️ (_PHPUnit_ 13.5) `tests.passed` also counts the tests that failed, errored, skipped or went incomplete only after their first yield; the other counts under `tests`, the summary and the exit code are exact. Such a verdict lacks its `phase` field, and the error of a `tearDown()` that ran after a yield is recorded twice | — (introduced in _PHPUnit_ 13.5) |
+| Code coverage: per-test data | ⚠️ wrong by construction: which test a covered line is credited to depends on whose coverage window was open when the line ran. Affects `--coverage-xml`'s per-test data, `--coverage-jsonl`'s `tests.jsonl`, the covering-test counts in the Clover, Cobertura and HTML reports, and `#[CoversClass]`/`#[CoversFunction]` filtering of concurrent tests | ⚠️ same |
+| Invocations that run no tests | ⚠️ `--version`, `--help`, the `--list-*` commands, `--show-effective-configuration`, unknown options, a missing test file or configuration: same output and exit code as plain _PHPUnit_. A bail-out found only after the XML configuration is loaded (malformed XML, a missing bootstrap file, a nonexistent test-suite directory; see notes for _PHPUnit_ 13.5) keeps its message but ends with _PHPUnit_'s crash block and exit code 255, where blocking exits 2 | ✅ byte-identical output and exit codes without pre-flight routing: nothing re-classifies a bail-out on _PHPUnit_ 8/9, so _counit_ unwraps the status of the intercepted `Swoole\ExitException` (a missing test file fatals upstream on _PHPUnit_ 8.0 — in plain _PHPUnit_ and _counit_ alike) |
 
 ## Feature notes
 
-What every ⚠️/❌ entry above means in practice on this branch — and the caveats behind some of the ✅ ones. The
-details below describe the 0.x implementation; the _Counit 1.x_ cells of the matrices summarize how the current
-line differs.
+What every ⚠️/❌ entry above means in practice on the 0.x line, the caveats behind some of the ✅ ones, and a few
+that hold for every test. Everything here is about _PHPUnit_ 8/9 and their annotations; the _Counit 1.x_ cells
+summarize how the current line differs.
 
-* Ways in which a _counit_ run does not behave exactly like a _PHPUnit_ run:
-  * Tests may not have yet finished even it's marked as finished (by _PHPUnit_). Because of that, a test marked as "passed" (by PHPUnit) could still fail at a later time under _counit_. Because of this, the most reliable way to check if all test cases have passed or not is to check the exit code of _counit_.
-  * The total # of assertions reported at the end of a run matches _PHPUnit_, and the per-testcase `assertions` attributes in the JUnit XML report (`--log-junit`, the only _PHPUnit_ 8/9 output that shows per-test assertion counts) are corrected before the report is written: every assertion is attributed to the test that performed it (segment accounting over the coroutine switches counit can observe), so the counts match a blocking run exactly whenever every yield is observable. A yield counit cannot observe (hooked network IO, a fully-qualified `\sleep()` call, a test class in the global namespace) leaves that test's own count too low — never another test's too high. Internally, an assertion performed after a yield still lands in whichever test's counting window _PHPUnit_ happens to have open; only the XML report is corrected.
-  * A verdict reported after a test's first yield reaches _PHPUnit_'s summary, listings and exit code, but not
-    everything else that reacts to it: `--testdox` still shows such a test as passed (✔); a late error's listing
-    prints an unfiltered stack trace instead of the filtered file:line frames, and late failure and skip listings
-    gain a couple of _counit_ frames.
-  * The risky check "This test does not have a @covers annotation but is expected to have one"
-    (`forceCoversAnnotation`) runs when a test first yields, when the test still looks passed, so a test without a
-    `@covers` annotation that fails, errors or skips only afterwards is flagged risky as well — blocking mode
-    exempts such tests. With `--fail-on-risky` that fails the run; annotate such tests (or use `@coversNothing`).
-  * Some exceptions/errors are not handled/reported the same.
-* Tests using PHPUnit's process isolation (annotations _@runInSeparateProcess_ and _@runTestsInSeparateProcesses_, or
-  option `--process-isolation`) behave and are counted exactly as under _PHPUnit_, but they gain nothing from this
-  package: _PHPUnit_ runs each of them in a separate child process, which is plain non-coroutine PHP, so the test
-  body there runs in blocking mode. Worse, such a test blocks the entire run for as long as its child process takes,
-  since no other coroutine can make progress meanwhile (`Helper::coroutineHookFlags()` deliberately excludes
-  `SWOOLE_HOOK_PROC`, so the parent's child-process spawning and pipe reads are native and never yield). Mixing a few
-  isolated tests into a suite is fine; running a whole suite under `--process-isolation` defeats the purpose of
-  _counit_.
-  * This holds through the Composer bin proxy too. For an isolated test that **preserves global state** — the
-    DEFAULT on _PHPUnit_ 8/9, so every isolated test without `@preserveGlobalState disabled` — _PHPUnit_ replays the
-    parent's included files into the child. The replay drops the entry script, but the only Composer bin proxy it
-    special-cases is _PHPUnit_'s own — run through `vendor/bin/counit`, the proxy is the entry script and counit's
-    real binary is the second included file, so the child used to replay and re-execute the whole counit entry
-    script: a brand-new _PHPUnit_ run inside the child, which re-discovered the isolated test class and spawned
-    children of its own, recursively — the parent blocked forever on a child's stdout and the run hung, spawning
-    processes without bound. The `counit` script now registers its own resolved path (and the entry script's) in
-    _PHPUnit_'s isolation exclude list, under both of its spellings — `$GLOBALS['__PHPUNIT_ISOLATION_EXCLUDE_LIST']`
-    as of _PHPUnit_ 9.3, `$GLOBALS['__PHPUNIT_ISOLATION_BLACKLIST']` before the rename (present since 8.0.0, so
-    every version this branch supports is covered) — merging with, never clobbering, entries registered by others.
-    Only the entry script is excluded: the Composer autoloader and counit's own classes still reach the child, where
-    `Helper::isCoroutineFriendly()` returns false and everything falls back to plain blocking _PHPUnit_ behavior, as
-    before. This applies on PHP < 8 as well: there Composer's proxy includes the binary through its
-    `phpvfscomposer://` stream wrapper, but for any binary other than _PHPUnit_'s own that wrapper records the
-    binary's real path, so the replay sees the same entry as on PHP >= 8.
-* Annotation _@doesNotPerformAssertions_ and method _expectNotToPerformAssertions()_ (when called in _setUp()_ or at
-  the top of the test body) are supported in both approaches: such tests report clean with zero assertions, same as
-  under _PHPUnit_. Remaining limitations, both consequences of the risky verdict being rendered when the test's
-  coroutine first yields:
-  * A test declaring it performs no assertions but nevertheless performing one only **after** a sleep/IO yield is
-    flagged risky through the deferred end-of-run pass described in the risky-check bullet below — provided its
-    yields are observable; one resumed at a point _counit_ cannot observe stays silent. Run totals stay exact
+The two approaches differ more on this line than on 1.x. In the **automatic approach** the whole `runBare()` —
+_setUp()_, the test method, _tearDown()_, mock verification and post-conditions — runs inside the test's coroutine,
+so most of _PHPUnit_'s per-test logic sees a finished body with full concurrency kept. In the **manual approach**
+`runBare()` is _PHPUnit_'s own and only the callback passed to _Counit::create()_ runs in a coroutine: everything
+_PHPUnit_ does after the test method returns happens at the callback's first yield.
+
+### What holds for every row
+
+* **Verdicts reported after a yield.** _PHPUnit_ takes a test as finished when control first comes back to it, so a
+  test it has marked as passed can still fail, error, skip, go incomplete or turn out risky. _counit_ waits for
+  every test to finish and then hands each such verdict to the run's `TestResult` through its public `addFailure()`
+  / `addError()` / `addWarning()` methods: the summary counts, the listings, the exit code, the JUnit report and the
+  result cache are those of a blocking run. These late verdicts share a few residuals, stated here once:
+  * Their progress characters (`F`/`E`/`W`/`S`/`I`/`R`) trail the progress line instead of being interleaved into
+    it.
+  * Their entries sort at the end of their listing section. A late error's listing prints an unfiltered stack
+    trace, and late failure and skip listings carry a couple of _counit_ frames.
+  * `--stop-on-*` cannot react to them. This never shows: an active `--stop-on-*` option joins every test.
+  * TestDox and TeamCity output have recorded the test as passed by then (see below).
+  * A failure or error that cannot be handed to _PHPUnit_ is printed in a block after the summary and forces a
+    non-zero exit code. A skip or incomplete that cannot be handed over is listed on STDERR and the exit code stays
+    as it is, since plain _PHPUnit_ exits 0 for it. Either way, the exit code of _counit_ is the authoritative
+    pass/fail signal.
+* **_PHPUnit_ warnings** (`addWarning()`, which every deprecated assertion and expectation method calls) are thrown
+  as one `PHPUnit\Framework\Warning` at the end of `runBare()`. In the automatic approach the warning of a test
+  that yielded is a late verdict and is reported as a warning, exit code unchanged. In the manual approach a
+  warning added after the callback's first yield (`$this->addWarning()`, a deprecated assertion method) is lost
+  without a trace: `runBare()` has checked the test's warnings by then, so the summary counts one warning less and
+  `--fail-on-warning` does not see it.
+* **Corrections that read _PHPUnit_ internals.** Several join decisions and the corrections of the JUnit report and
+  the result cache reach into _PHPUnit_ internals. Should a future release change them, that feature keeps the
+  behavior _PHPUnit_ gives it at the first yield and _counit_ says so once (`counit notice:` on STDERR; silence it
+  with _COUNIT_SILENCE_TEARDOWN_NOTICE=1_). The run is never failed for it.
+* **Yields _counit_ cannot observe.** Per-test accounting (the JUnit assertion counts, the "did not perform any
+  assertions" check) follows each test across the coroutine switches _counit_ sees: `sleep()`/`usleep()` called in
+  a namespaced test class, `Counit::sleep()`, and a test's start and end. A test resumed anywhere else — hooked
+  network or database IO, a fully-qualified `\sleep()`, a test class in the global namespace — has a tally that
+  cannot be trusted: its JUnit count can be too low (never another test's too high), and the "did not perform any
+  assertions" check is not reported for it.
+* **The assertion total** at the end of a run matches _PHPUnit_'s, with two exceptions: the one described under
+  class-level hooks below, and a late skip in a run with TeamCity output (see there). The per-test `assertions`
+  attributes of the JUnit report (`--log-junit`, the only _PHPUnit_ 8/9 output with per-test counts) are corrected
+  before the report is written, as are its verdict elements, aggregates and durations; a duration is the test's
+  measured wall-clock time, approximate under concurrency. A test that runs without a coroutine and waits on the one
+  _PHPUnit_ runs on (a fully-qualified `\usleep()` in a test that never calls _Counit::create()_) is undercounted like
+  a test with an unobservable yield. Only the report is corrected: inside the run an assertion performed after a yield
+  still counts for whichever test _PHPUnit_ has open at that moment, so anything else that reads a per-test count (a
+  listener, `getNumAssertions()`) sees the uncorrected number.
+* **Code coverage.** Code a test runs after its first yield executes outside that test's coverage window. _counit_
+  opens one more window around the wait at the end of the run, so the aggregate report matches a blocking run.
+  Per-test *attribution* is wrong by construction: lines collected in that last window are credited to a synthetic
+  `counit-drain` id, and lines a coroutine runs while another test's window is open are credited to that test. Do
+  not rely on per-test coverage data or on the numbers that count covering tests.
+* **`forceCoversAnnotation`** (_PHPUnit_ 9; the setting has no effect on 8.0). The risky check "This test does not
+  have a @covers annotation but is expected to have one" runs at the first yield, when the test still looks
+  passed. A test without `@covers` that fails, errors, skips or goes incomplete only afterwards is flagged risky as
+  well, where blocking mode exempts it, and a yielding test without assertions is listed with both risky messages.
+  With `--fail-on-risky` that can fail a run plain _PHPUnit_ passes; annotate such tests (`@covers` or
+  `@coversNothing`).
+* **TestDox output** is written when each test is first reported. A test whose failure, error, skip, incomplete or
+  risky verdict is reported late shows ✔, and the closing summary of non-successful tests lists each such verdict
+  under the name of the last test that ran. The summary line, the listings and the exit code are exact.
+* **TeamCity output** (`--teamcity`, `--log-teamcity`) carries the messages of a blocking run, but a test is closed by
+  `testFinished` at its first yield: a late `testFailed`/`testIgnored` follows the `testSuiteFinished` of its class, a
+  late skip gets a second `testStarted`/`testFinished` pair, and each `duration` is the time to the first yield. In
+  such a run a late skip also adds its assertion credit to the summary's assertion total.
+* **`exit()` in a test.** Swoole turns an `exit()` inside a coroutine into an exception. Plain _PHPUnit_ 8/9 end at
+  once with the test's exit status and print no summary; under _counit_ the test that called it
+  errors with `Swoole\ExitException`, the remaining tests run, and the run exits with code 2.
+* **`SIGINT` (Ctrl+C).** _PHPUnit_ 8/9 install no signal handler: the process is killed at once, without a
+  summary, with and without _counit_.
+* **Invocations that run no tests** (`--version`, `--help`, unknown options, a missing configuration) print what
+  plain _PHPUnit_ prints and exit with its code. A missing test file is a fatal error on _PHPUnit_ 8.0, with and
+  without _counit_.
+* **Rows marked —** describe features _PHPUnit_ 8/9 do not have: `expectUserDeprecationMessage()` and
+  `expectErrorLog()`, sealed test doubles and parameter sets, the error/exception-handler risky checks,
+  `--require-coverage-contribution`, `--timeout`, `--retry` and the `#[Repeat]`/`#[Retry]` attributes, the compact
+  output, the Open Test Reporting log and the JSON result.
+* Cleanup that destroys state **other** tests read (truncating shared tables, flushing caches) is incompatible with
+  concurrent execution no matter where it runs — give each test disjoint state (see _Helper::getNewKey()_) or run
+  that test class under plain _PHPUnit_.
+
+### Tests that are joined
+
+Where _PHPUnit_ reads something the moment `runBare()` returns to it — in the automatic approach the coroutine's
+first yield, in the manual approach the callback's — and _counit_ can tell at that moment that it matters, the test
+is *joined*: control returns only when the body has finished, with its real return value or Throwable. A joined
+test gets no concurrency of its own; every other test still overlaps with it, including while it waits. No
+assertion credit is applied to a joined test, so one that performs no assertions is risky, as under _PHPUnit_.
+
+What is registered only **after** the first yield is invisible at the join decision; each bullet says what happens
+then. In the manual approach _counit_ identifies the test by the caller of _Counit::create()_: a call made from a
+helper object rather than from the test method itself is not joined.
+
+* **`@depends`** (same-class, cross-class `Class::method`, and the `clone`/`shallowClone` options). When anything
+  in the run depends on a test (the reverse dependency graph is built up front from _PHPUnit_'s own metadata), that
+  producer is joined: dependents receive its real return value and are skipped when it fails or turns out risky,
+  even when that happens only after a yield. Notes:
+  * A `@depends` chain runs in its blocking-mode duration; everything else is unaffected.
+  * In the manual approach _Counit::create()_ joins by itself when called directly from a test method something
+    depends on, so computing into a by-reference variable inside the callback and returning it from the test
+    method works. _Counit::createAndJoin()_ returns the callback's value (and rethrows its failure) directly.
+  * The whole-class form (`@depends Class::class`) requires _PHPUnit_ >= 9.3; older versions warn that the target
+    does not exist, with or without _counit_. A producer with a data provider passes _NULL_ to its dependents —
+    under plain _PHPUnit_ too.
+* **_expectException()_ and its friends**, _PHPUnit_ 9's `expectDeprecation()` / `expectNotice()` /
+  `expectWarning()` / `expectError()` families included. A test with an expectation registered before its first
+  yield is joined in both approaches: _PHPUnit_ keeps waiting with its converting error handler still registered,
+  and match, mismatch and never-thrown report as in blocking mode. An expectation registered only after the first
+  yield is not seen at the join decision. In the automatic approach that changes nothing: the verification runs
+  inside the coroutine, after the body, and the test passes as under plain _PHPUnit_ (for _PHPUnit_ 9's deprecated
+  `expectDeprecation()` families, with the _PHPUnit_ warning plain prints, reported as a late warning). In the
+  manual approach the expectation is never verified: a thrown Throwable errors the test at the end of the run, and
+  a missing one goes unnoticed (the latter not measured on this line). Declare expectations before the first
+  sleep/IO call.
+* **_expectOutputString()_ and _expectOutputRegex()_.** Swoole gives every coroutine its own output-buffer stack.
+  The automatic approach needs no join: _PHPUnit_'s buffer and its verification live inside the test's coroutine.
+  In the manual approach _Counit::create()_ captures the callback's output, joins a test with a registered
+  expectation and replays the output into _PHPUnit_'s buffer, so match, mismatch and never-printed report
+  natively. Notes:
+  * In the manual approach an expectation must be registered before the callback's first yield. One registered
+    later is never verified: the test passes whatever it prints, and the output goes to the terminal.
+  * A joined body that leaves its own `ob_start()` open gets _PHPUnit_'s native "did not close its own output
+    buffers" verdict.
+* **_assertPostConditions()_ and `@postCondition` methods** (the annotation exists as of _PHPUnit_ 9.1). The
+  automatic approach needs no join: the phase follows the finished body inside the coroutine. In the manual
+  approach every test of a class that overrides _assertPostConditions()_ (in a parent class too) or has a
+  `@postCondition` method is joined, so the phase follows the finished body and is skipped when the body failed. A
+  class customizing nothing is not joined; `assertPreConditions()` / `@preCondition` need nothing.
+* **Test doubles.** _PHPUnit_ 8/9 verify **and reset** every registered test double when the test method returns.
+  The automatic approach needs no join: verification covers the finished body, and a violation after a yield is a
+  late failure. In the manual approach a test with **any** registered double — a `createStub()` included — is
+  joined at its first yield; a stub's `willReturn()` configuration would otherwise be stripped mid-body. A double
+  created only after the callback's first yield is never verified: create and configure doubles before the first
+  sleep/IO call.
+* **`@backupGlobals` and `@backupStaticAttributes`**, the matching configuration, the exclude lists and
+  `--strict-global-state`. Global state is process-wide, so the join has a second half: before _PHPUnit_ takes the
+  test's snapshot, every test in flight is waited for. The snapshot/restore pair then has the exclusive window
+  blocking _PHPUnit_ gets for free. Notes:
+  * A suite with no backup requests is unaffected. When the configuration backs up every test
+    (`backupGlobals="true"`, `--globals-backup`, or the static-attributes equivalent), the whole run is serialized;
+    no notice announces it on this line.
+  * `--strict-global-state` flags exactly the tests blocking _PHPUnit_ flags, since both of its comparison
+    snapshots bracket the same exclusive window.
+  * A process-isolated test needs none of this: its snapshot is taken in the child. Such a test is neither joined
+    nor preceded by the wait, and tests in flight when it starts stay in flight.
+* **Run-wide options that join every test:** `--stop-on-*` (the seven flags of _PHPUnit_ 8/9) and
+  `--enforce-time-limit`. The run is then serialized: _PHPUnit_'s semantics at _PHPUnit_'s speed. Each option says
+  so once on STDERR; silence the notices with _COUNIT_SILENCE_TEARDOWN_NOTICE=1_.
+* **Time limits in detail** (`--enforce-time-limit` with `--default-time-limit` and the
+  `@small`/`@medium`/`@large` annotations).
+  _PHPUnit_ 8/9 time a limited test with a `pcntl_alarm()`/`SIGALRM` guard around `runBare()` (package
+  _phpunit/php-invoker_), so with every test joined the timer measures the real duration and reports a timeout
+  natively: a risky verdict carrying "Execution aborted after N seconds", `--fail-on-risky` honored. Notes:
+  * An aborted test that reached no assertion is flagged risky twice, as under plain _PHPUnit_ 8/9: the abort and
+    its missing assertions.
+  * Enforcement needs the `pcntl` extension in both modes. Without it plain _PHPUnit_ enforces nothing, and
+    _counit_ joins nothing: the run keeps its concurrency. On _PHPUnit_ 8 it also needs the package
+    _phpunit/php-invoker_ installed, which _PHPUnit_ 8 only suggests.
+  * A body that never yields is aborted at its limit, exactly as under plain _PHPUnit_. A hooked sleep or IO call
+    is not interrupted by `SIGALRM`: the timeout is thrown when the call returns. A test
+    over its limit gets the same verdict as under plain _PHPUnit_, but is only aborted when that call ends
+    (measured: 8 s instead of 1 s). At the exact boundary — a `sleep(N)` under an N-second limit — a test can pass
+    under _counit_ where blocking mode, itself flaky at the boundary, sometimes aborts it. Choose limits with
+    margin.
+* **`--repeat`** runs in blocking mode, announced once on STDERR (this notice is not silenced by
+  _COUNIT_SILENCE_TEARDOWN_NOTICE_): repeated passes reuse the same test objects,
+  which cannot overlap with coroutines. The run is correct, without any speedup.
+
+### Process isolation
+
+Tests using _PHPUnit_'s process isolation (`@runInSeparateProcess`, `@runTestsInSeparateProcesses`,
+`--process-isolation`) behave and are counted exactly as under _PHPUnit_, but gain nothing from this package:
+_PHPUnit_ runs each in a child process, which is plain non-coroutine PHP. Such a test also holds the entire run for
+as long as its child takes, since _PHPUnit_'s wait for the child does not yield. Mixing a few isolated tests into a
+suite is fine; running a whole suite under `--process-isolation` defeats the purpose of _counit_.
+
+This holds through the Composer bin proxy too. For an isolated test that preserves global state — the default on
+_PHPUnit_ 8/9, so every isolated test without `@preserveGlobalState disabled` — _PHPUnit_ replays the parent's
+included files into the child, entry script excepted. The `counit` script registers its own path in _PHPUnit_'s
+isolation exclude list under both of its spellings (`$GLOBALS['__PHPUNIT_ISOLATION_EXCLUDE_LIST']` as of _PHPUnit_
+9.3, `$GLOBALS['__PHPUNIT_ISOLATION_BLACKLIST']` before), merging with entries registered by others, so that a run
+started through `vendor/bin/counit` does not re-execute the whole entry script inside the child — which would start a
+run of its own there, recursively. This holds on PHP 7 as on PHP 8: Composer's bin proxy includes the binary
+differently there, but _PHPUnit_ sees the same entry. The Composer autoloader and _counit_'s own classes still reach
+the child, where everything falls back to plain blocking _PHPUnit_ behavior.
+
+### Hooks
+
+* **_setUp()_, _tearDown()_, `@before`/`@after`, automatic approach.** All of them run inside the test's coroutine,
+  so _tearDown()_ observes a finished test body, as under plain _PHPUnit_, also when _setUp()_ aborted. A hook that
+  throws or skips after a yield is a late verdict (see above); before a yield it is native.
+* **_tearDown()_, manual approach.** _PHPUnit_ is in charge of the lifecycle there, so _tearDown()_ runs at the
+  callback's first yield, possibly while the callback is still running. Put order-sensitive cleanup in a
+  `try { ... } finally { ... }` block inside the callback instead. A _tearDown()_ that throws there is recorded
+  while the body still looks passed, so a body that then fails after its yield counts the test twice (an error and
+  a failure), where _PHPUnit_ ignores the _tearDown()_ Throwable of a test whose body already failed.
+* **_onNotSuccessfulTest()_** is called once per test with the real Throwable, for a failure, error, skip or
+  incomplete. In the automatic approach _PHPUnit_ calls it inside the coroutine. In the manual approach _counit_
+  calls it for a verdict reached after the callback's first yield, and what the hook throws becomes the verdict,
+  as under _PHPUnit_ 8/9; a hook that returns leaves the test passed. "Once" has two limits: a manual-approach
+  test whose method throws by itself after _Counit::create()_ returned, and whose callback then throws after its
+  yield, gets two calls (_PHPUnit_'s for the first Throwable, _counit_'s for the second) and both verdicts, where
+  blocking mode only reaches the callback's; and a _Counit::create()_ call nested in an automatic-approach test is
+  not covered, so its late Throwable is reported without the hook. A Prophecy `PredictionException` reaches the
+  hook as it is, where _PHPUnit_ converts it to an `AssertionFailedError` first (not probed).
+* **Class-level hooks** — _setUpBeforeClass()_, _tearDownAfterClass()_, `@beforeClass` and `@afterClass` methods —
+  run on the coroutine _PHPUnit_ itself runs on, between two tests. Two differences from plain _PHPUnit_ follow, in
+  both approaches:
+  * _tearDownAfterClass()_ and `@afterClass` methods run as soon as the class's last test has reached its first
+    yield, while tests of the class may still be waiting on a sleep/IO call. A fixture these hooks destroy (a
+    shared connection, a temporary table) is gone when those tests resume, and they fail where plain _PHPUnit_
+    passes them. Release per-test state in _tearDown()_ (automatic approach) or in the callback's `finally` block
+    (manual approach), and keep class-level fixtures alive until the run ends.
+  * While a class-level hook waits on a sleep/IO call of its own — a connection opened in _setUpBeforeClass()_,
+    for instance — tests still in flight keep running. The assertions they perform in that window are missing from
+    the run's reported total: _PHPUnit_ has already read the assertion counter for the previous test and resets it
+    for the next one. Verdicts and the exit code are unaffected.
+
+### Outcomes and diagnostics
+
+* **_markTestSkipped()_ / _markTestIncomplete()_ after the first yield** is a late verdict (see above) in both
+  approaches: the `Skipped:`/`Incomplete:` counts, the listings and the `--fail-on-skipped`/`--fail-on-incomplete`
+  exit codes (_PHPUnit_ 9; the options do not exist on 8) are exact, the JUnit report gets the real `<skipped/>`
+  element and the result cache records the skip. A skip issued before the first yield is fully native.
+* **`@doesNotPerformAssertions` and _expectNotToPerformAssertions()_** (the latter when called in _setUp()_ or at
+  the top of the test body) are supported in both approaches. Notes:
+  * A test declaring it performs no assertions but performing one only after a sleep/IO yield is flagged risky at
+    the end of the run — provided its yields are observable; otherwise it stays silent. Run totals stay exact
     either way, and a *failing* late assertion still fails the run.
   * In a mixed suite, delayed assertions from *other* tests may land in such a test's counting window and flag it
-    risky occasionally — the internal counting-window effect above (the corrected JUnit report is not affected by
-    it).
-  * Note a **class-level** _@doesNotPerformAssertions_ annotation is ignored by _PHPUnit_ 8/9 itself (only the
-    method-level annotation is honored), with or without _counit_.
-* The risky check "This test did not perform any assertions" works with near-exact _PHPUnit_ semantics. The check is
-  decided from the count _PHPUnit_ reads the moment _runBare()_ returns — under _counit_, the body's first yield —
-  and whether the still-running body will assert later is unknowable at that instant; that is why _counit_ credits
-  one assertion up front (suppressing FALSE risky verdicts for post-yield assertions), which used to also suppress
-  every TRUE one. Two mechanisms now restore the true verdicts:
-  * The credit is **declined whenever the body finished before its coroutine ever yielded** — the count is already
-    final, so _PHPUnit_ reaches the verdict natively, at the right moment, in both approaches.
-  * A yielding no-assertion test is reported at the **end of the run** by handing a `RiskyTestError` to the public
-    _TestResult::addFailure()_ — it appears in the risky listing with the test method's real location, counts into
-    `Risky: N`, and `--fail-on-risky` exits 1 exactly as in blocking mode. A test is only reported when _counit_
-    can *prove* its count: its coroutine must never have been resumed at a point _counit_ cannot observe (hooked
-    network/DB IO, a fully-qualified `\sleep()`, a test class in the global namespace — the same caveat documented
-    for the JUnit per-test counts), because such a test's own tally is an undercount and reporting it would be a
-    false accusation. Unprovable cases stay silent; tests _PHPUnit_ already flagged, tests that declared they
-    perform no assertions (those get the mirror "annotated but performed N assertions" check instead), and every
-    non-passing test — natively or only after its report — are exempt, mirroring _PHPUnit_ 8/9's own strict verdict
-    chain. The deferred verdicts sit at the end of the risky listing, a stray `R` progress character may trail the
-    progress line (the printer echoes late verdicts), and `--stop-on-risky` cannot react to them.
-    `--dont-report-useless-tests` disables all of it, as under _PHPUnit_.
-* Annotation _@depends_ (same-class, cross-class `Class::method`, and the `clone`/`shallowClone` options) works with
-  exact _PHPUnit_ semantics in both approaches. _PHPUnit_ records a test's return value and verdict when its
-  _runBare()_ returns — under _counit_, the coroutine's first yield: too early for either to be real. So when
-  anything in the run depends on a test (_counit_ builds the reverse dependency graph up front, from _PHPUnit_'s own
-  metadata), that test's coroutine is *joined*: it runs to true completion — _tearDown()_, error handling and all,
-  with native semantics — before the run moves on. Dependents therefore receive the actual return value and are
-  skipped when a producer fails (or turns out risky), even when that happens only after a yield. The joined producer
-  gets no speedup of its own — its dependents could never have overlapped with it anyway — while every unrelated
-  test still overlaps with it, including while it waits. Notes:
-  * In the manual approach, _Counit::create()_ performs the join by itself when called directly from a test method
-    something depends on, so the usual shape — compute into a by-ref variable inside the callback, return it from
-    the test method — just works. A producer can also call _Counit::createAndJoin()_ instead, which returns the
-    callback's value (and rethrows its failure) directly. No assertion credit is applied on the join path: the body
-    completes before _PHPUnit_ reads the count, so the real assertions are counted — and a producer performing none
-    stays risky, which is what makes _PHPUnit_ skip its dependents.
-  * The whole-class form (`@depends Class::class`) requires _PHPUnit_ >= 9.3; older versions (with or without
-    _counit_) warn that the target does not exist. A producer using a data provider passes _NULL_ to its
-    dependents — under plain _PHPUnit_ 8/9 too; upstream behavior, not a _counit_ limitation.
-* Method _expectException()_ and its friends work with exact _PHPUnit_ semantics even when the expected exception is
-  thrown only after the test's first sleep/IO yield. The automatic approach already verified a matching throw
-  natively — the whole _runBare()_ runs inside the coroutine — but its failing shapes surfaced only via the deferred
-  end-of-run block, the manual approach failed prematurely with "exception not thrown" plus a deferred duplicate,
-  and a warning/notice/deprecation expectation (_PHPUnit_ 9's _expectWarning()_ family, or
-  _expectException()_ with _PHPUnit_'s _Warning_ class) broke outright: _PHPUnit_'s converting error handler is
-  registered around _runBare()_ on the main coroutine and was already unregistered by the time the test's coroutine
-  resumed. _Counit::create()_ now checks for a registered expectation once the body reaches its first yield and
-  *joins* the coroutine — the same mechanism as for a _@depends_ producer: _PHPUnit_ keeps waiting (error handler
-  still registered), the real Throwable is rethrown synchronously into its native verification, and match, mismatch,
-  and never-thrown all report exactly as in blocking mode, in both approaches. No assertion credit is applied on the
-  join path (the verification counts its own assertions), and only expectation-carrying tests that yield lose their
-  own concurrency. An expectation declared only **after** the test's first yield is invisible at the join decision
-  and keeps the old behavior — declare expectations before the first sleep/IO call.
-* The timing of _tearDown()_ differs between the two approaches:
-  * **The automatic approach** runs the whole test lifecycle — _setUp()_, the test method, and _tearDown()_ — inside
-    one coroutine, so _tearDown()_ always observes a finished test body, exactly as under plain _PHPUnit_.
-  * **The manual approach** leaves the lifecycle to _PHPUnit_: _tearDown()_ runs as soon as the callback passed to
-    _Counit::create()_ first yields on a sleep/IO call — possibly while that callback is still running. Put
-    order-sensitive cleanup inside a `try { ... } finally { ... }` block within the callback instead of in
-    _tearDown()_. One consequence for the verdict: a _tearDown()_ that throws there is recorded while the body still
-    looks passed, so a body that then fails after its yield counts the test twice (an error and a failure), where
-    _PHPUnit_ ignores the _tearDown()_ Throwable of a test whose body already failed.
-* A _markTestSkipped()_ or _markTestIncomplete()_ call made after the test's first sleep/IO yield works with exact
-  _PHPUnit_ semantics for the run-level surfaces, in both approaches (both share the divergence: the skip Throwable
-  propagates out of `runBare()` into _counit_'s already-returned branch regardless of which side of `runBare()` the
-  coroutine wraps). The verdict cannot be made native — the Throwable is thrown mid-body, so unlike an exception or
-  output expectation there is nothing registered at the first yield for a join decision to detect, and _PHPUnit_
-  has already reported the test as passed. _counit_ therefore replays each such verdict into the run's
-  `TestResult` through the public `addError()` — which classifies `SkippedTest`/`IncompleteTest` Throwables
-  natively — once every coroutine has drained: the `Skipped:`/`Incomplete:` summary counts, the listings and the
-  `--fail-on-skipped`/`--fail-on-incomplete` exit codes (_PHPUnit_ 9; the flags do not exist on _PHPUnit_ 8) match
-  a blocking run exactly. Notes:
-  * The test's recorded status stays "passed" (the run already moved past it): the JUnit XML report and the result
-    cache still record a pass, and `--stop-on-*` cannot react to a verdict learned once the run has finished. A
-    skip issued before the first yield remains fully native.
-  * _PHPUnit_'s printer writes a progress symbol per late record, so stray `S`/`I` characters trail the progress
-    line — the same cosmetic as the deferred risky verdicts' stray `R`.
-  * Should a replay ever fail, the affected tests are listed in a STDERR notice instead — degraded, never a wrong
-    count.
-* Diagnostics (deprecations/warnings/notices) triggered after a test's first sleep/IO yield are converted again.
-  _PHPUnit_ 8/9 convert them into exceptions thrown at the call site, through an error handler that
-  `TestResult::run()` registers **outside** `runBare()` — so the "whole `runBare()` runs inside the coroutine"
-  property does not reach it, and a post-yield convertible diagnostic used to hit no handler at all, in **both**
-  approaches: the test silently passed (exit code 0) where blocking mode errors it (exit code 2). _counit_ now
-  registers a delegating handler of its own for exactly the windows _PHPUnit_'s cannot cover — while the coroutine
-  _PHPUnit_ runs on is suspended, which is the only time test coroutines can run — and hands every diagnostic to
-  _PHPUnit_'s own converting handler (the run's `convert*ToExceptions` settings, `@`-suppression semantics and
-  exception classes all stay _PHPUnit_'s own): the exact `Error\*` exception is thrown at the trigger site, the body
-  aborts, and the verdict lands in the deferred end-of-run failure block with exit code 1 — blocking errors the
-  test natively with exit code 2, this branch's standard post-yield reporting model. Notes:
-  * The handler is deliberately not left registered permanently: _PHPUnit_ 8/9's own handler registration gives up
-    when any handler is already on the stack, so a permanent one would silently disable conversion for every
-    following test. It is armed only across the main coroutine's own yields, all of which _counit_ controls.
-  * A diagnostic triggered before the first yield converts natively in both modes, and a `@`-suppressed one stays
-    suppressed; a run with every `convert*ToExceptions` setting off converts nothing, exactly as blocking.
-* Option `--enforce-time-limit` (with `--default-time-limit` and the `@small`/`@medium`/`@large` size annotations)
-  works with exact _PHPUnit_ semantics — at the price of the run's concurrency. _PHPUnit_ 8/9 time a limited test by
-  wrapping the whole _runBare()_ call in a `pcntl_alarm()`/`SIGALRM` guard (package _phpunit/php-invoker_) and disarm
-  the alarm the moment _runBare()_ returns. Under _counit_ that used to be the body's first yield: the measured window
-  covered milliseconds, so an over-limit test simply passed — and on the joined paths (a _@depends_ producer, an
-  _expectException()_ test), where _runBare()_ does stay alive for the test's real duration, the still-armed alarm's
-  signal was delivered to whichever coroutine resumed first, aborting an unrelated test and failing a green run
-  non-deterministically. So while the option is active, _counit_ joins **every** test's coroutine at its first yield
-  (the same mechanism as for a _@depends_ producer): _PHPUnit_'s own timer measures the real duration and reports a
-  timeout natively — a risky verdict carrying the "Execution aborted after N seconds" message, `--fail-on-risky`
-  honored — and, with no concurrent test coroutines left, the alarm can only ever fire within the timed test's own
-  window. Notes:
-  * The whole run is serialized while the option is active: with it, _counit_ gives _PHPUnit_'s timings and
-    _PHPUnit_'s speed — the option and _counit_'s concurrency are mutually exclusive by construction (per-test wall
-    time is not a meaningful quantity while tests deliberately overlap). A notice on STDERR announces this; silence
-    it with _COUNIT_SILENCE_TEARDOWN_NOTICE=1_.
-  * No up-front assertion credit is applied on the joined path, so an aborted test that reached no assertion is
-    flagged "did not perform any assertions" exactly as in blocking mode — _PHPUnit_ 8/9 count such a test's abort
-    and its missing assertions as two risky entries.
-  * Enforcement needs the `pcntl` extension in both modes — plain _PHPUnit_ silently skips enforcement without it
-    (the mechanism is POSIX-only) — and _counit_ then skips the joining too, keeping full concurrency. The Docker
-    images used for local development install `pcntl` so the time-limit regression tests can run there.
-  * At the exact boundary — a `sleep(N)` under an N-second limit — _counit_ is marginally more lenient than
-    blocking _PHPUnit_: a hooked sleep is not interrupted by `SIGALRM` the way blocking `sleep()` is (the timeout
-    is only thrown once the sleep completes and the coroutine resumes), so a test at exactly its limit can pass
-    under _counit_ where blocking mode — itself flaky at the boundary — sometimes aborts it. Choose limits with
-    margin.
-  * A test body that never yields was timed exactly even before this fix, and still is: the alarm dispatches on the
-    running code just as under plain _PHPUnit_.
-* Annotations `@backupGlobals` and `@backupStaticAttributes` (and the matching
-  `backupGlobals`/`backupStaticAttributes` configuration, the exclude lists, and `--strict-global-state`) work with
-  exact _PHPUnit_ semantics — at the price of the backed-up test's concurrency. _PHPUnit_ 8/9 snapshot global state
-  as (nearly) the first statement of _runBare()_ and restore as (nearly) the last. In the automatic approach the
-  whole _runBare()_ runs inside the test's coroutine, so the backed-up test's own isolation was already correct —
-  but the snapshot window spanned the test's entire concurrent lifetime, and the restore silently reverted every
-  overlapping test's global writes (the restorer unsets every key absent from the snapshot). In the manual approach
-  — whose _runBare()_ is _PHPUnit_'s own, running on the main coroutine — the restore additionally fired at the
-  body's first yield: the body's own pre-yield writes were reverted mid-test and its post-yield writes leaked. An
-  `@backupStaticAttributes` snapshot also captured _counit_'s **own** static bookkeeping (counit's classes are
-  user-defined, so not on _PHPUnit_'s exclude list), skewing the run's reported assertion total. The fix has two
-  halves, because global state — unlike a return value, an exception or an alarm — is process-wide: the backed-up
-  test is *joined* (the `@depends`-producer mechanism, with no up-front assertion credit), and before its snapshot
-  is taken every in-flight test coroutine is *drained* — giving the snapshot/restore pair the exclusive window
-  blocking _PHPUnit_ gets for free. With that exclusive window the statics rewind becomes self-healing: everything
-  _counit_ mutates inside the window belongs to the joined test itself. Notes:
-  * A backed-up test first waits for everything already in flight, then runs serialized; every other test still
-    overlaps normally, and a suite with no backup requests is completely unaffected. A run-wide
-    `backupGlobals="true"` / `--globals-backup` (or the static-attributes equivalent) serializes the whole run.
-  * `--strict-global-state` becomes correct as a side effect: both of its comparison snapshots bracket the same
-    exclusive window, so its diff shows the test's real mutations — post-yield writes included — and nothing from
-    bystanders.
-  * A process-isolated test needs none of this and never did: isolation skips the snapshot machinery entirely (the
-    child process's mutations die with it).
-* Method _assertPostConditions()_ and `@postCondition`-annotated hook methods (the annotation exists as of _PHPUnit_
-  9.1) work with exact _PHPUnit_ semantics.
-  _PHPUnit_ 8/9 run the post-condition phase from _runBare()_, immediately after the test method invocation returns.
-  In the automatic approach this was always correct — the whole _runBare()_ runs inside the test's coroutine, so the
-  phase follows the truly finished body, with full concurrency kept. In the manual approach — whose _runBare()_ is
-  _PHPUnit_'s own, running on the main coroutine — the phase used to fire at the body's first yield: the hooks
-  inspected the test while its body was still in flight (failing loudly, or passing vacuously against pre-body
-  state), and they ran even for a body that failed only after a yield, where blocking _PHPUnit_ skips the phase
-  entirely. So _Counit::create()_ now detects — by reflection, per class — a caller whose class customizes the phase
-  (an overridden _assertPostConditions()_, in a parent class too, or any `@postCondition` method) and *joins* its
-  coroutine, the `@depends`-producer mechanism: the phase follows the real body, is skipped when the body failed,
-  and a throwing hook fails/errors the test natively. Notes:
-  * Only the customizing class's manual-approach tests lose their own concurrency; every other test still overlaps
-    with them, including while they wait. A class customizing nothing — the overwhelming majority — is completely
-    unaffected, and automatic-approach tests are never joined for this (they need no fix).
-  * As on every join path, no assertion credit is applied: a customizing test performing no assertions is flagged
-    risky, exactly as under blocking _PHPUnit_.
-  * _assertPreConditions()_ / `@preCondition` methods need no handling in either approach: _PHPUnit_ invokes them
-    right before the test method, inside the same coroutine (automatic) or before the body's first yield (manual).
-  * The detection is caller-based like the _expectException()_ one: a _Counit::create()_ call made from a helper
-    object rather than the test method itself is not joined.
-* Methods _expectOutputString()_ and _expectOutputRegex()_ work with exact _PHPUnit_ semantics. The root cause here
-  is visibility, not timing: Swoole gives every coroutine its **own** output-buffer stack (a coroutine starts at
-  `ob_get_level() === 0` no matter what its creator had open). In the automatic approach that is exactly why
-  everything already worked: the whole _runBare()_ — _PHPUnit_'s own `ob_start()` and output verification
-  included — runs inside the test's coroutine, whose private buffer survives its yields, so expectations verify
-  against the real, complete output with **full concurrency kept**. In the manual approach — whose _runBare()_ is
-  _PHPUnit_'s own, running on the main coroutine — the callable's echo, running inside the spawned coroutine,
-  never reached _PHPUnit_'s buffer at all: expectations compared against an empty string unconditionally (a yield
-  was not even needed) and the output leaked raw into the progress output. _Counit::create()_ therefore
-  **captures** the coroutine's output in a buffer of its own, **joins** a test with a registered expectation at
-  its first yield (detected through the public _hasExpectationOnOutput()_ — no reflection involved; like an
-  exception expectation, it is declared inside the body), and **replays** the captured bytes on the calling
-  coroutine, inside _PHPUnit_'s still-open buffer: match, mismatch and never-printed all report natively, with
-  the real actual output in the diff. Notes:
-  * Only manual-approach output-expecting tests that yield lose their own concurrency; every other test still
-    overlaps with them. Automatic-approach tests are never joined for this — they need no fix.
-  * An expectation must be registered before the callable's first yield; one only reached after it is invisible
-    at the join decision and keeps the old behavior.
-  * A body that leaves its own `ob_start()` open has the level mismatch reproduced on the main coroutine, so
-    _PHPUnit_ itself reports the native "did not (only) close its own output buffers" risky verdict — for joined
-    tests.
-  * Post-yield output of a manual-approach test that is never joined reaches the terminal in one contiguous
-    batch at body end — where it already went before this fix, just no longer interleaved. The "test printed
-    unexpected output" check (`--disallow-test-output`) remains unsupported on this branch for post-yield output
-    in both approaches (in the automatic approach such stray output is swallowed by the coroutine-local buffer);
-    the check itself runs outside _runBare()_, too early under _counit_.
-* Mock `->expects(...)` expectations work in both approaches, in both directions — satisfied or violated only after
-  the test's first sleep/IO yield. _PHPUnit_ 8/9 verify **every** registered mock from _runBare()_, right after the
-  test method returns — and the verification is not read-only: `__phpunit_verify()` also resets each mock (the
-  matcher gate only controls the per-mock assertion count). In the automatic approach that was never a problem: the
-  whole _runBare()_, verification included, runs inside the test's coroutine, so verdicts always cover the finished
-  body — a violation after a yield lands in the deferred end-of-run block with exit code 1, this branch's usual
-  post-yield failure model. In the manual approach — whose _runBare()_ is _PHPUnit_'s own, running on the main
-  coroutine — the verification used to fire at the callable's first yield: an expectation satisfied only later
-  failed prematurely, a satisfied mock was stripped so a later `never()` violation (or exceeded count) passed
-  silently with exit code 0, and even a matcher-less _createMock()_/_createStub()_ used as a plain stub lost its
-  `willReturn()` configuration mid-body (post-yield stubbed calls returned null). _Counit::create()_ now joins a
-  manual-approach test that has **any** registered mock at its first yield — deliberately wider than the 1.x
-  branch's invocation-count-rule gate, mirroring _PHPUnit_ 8/9's verify-everything loop — so the native
-  verification covers the truly finished body. Notes:
-  * Only manual-approach tests that registered a test double lose their own concurrency; every other test still
-    overlaps with them. Automatic-approach tests are never joined for this — they need no fix.
-  * A mock created only **after** the callable's first yield is invisible at the join decision and is never
-    verified at all (the usual declared-after-yield carve-out); create and configure mocks before the first
-    sleep/IO call.
-  * The detection reads _PHPUnit_'s internal mock registry (one private property, of the same name and shape on
-    _PHPUnit_ 8.0 through 9.6); should a future release change it, _counit_ prints a notice once and degrades to
-    the previous behavior — loud, never silent.
-* Option `--repeat` runs in blocking mode: repeated passes reuse the very same test objects, which cannot overlap
-  with coroutines. The run behaves exactly as under plain _PHPUnit_ — correct, but without any speedup.
+    risky occasionally (the corrected JUnit report is not affected).
+  * A class-level `@doesNotPerformAssertions` is ignored by _PHPUnit_ 8/9 itself, with or without _counit_.
+* **The risky check "This test did not perform any assertions".** _PHPUnit_ decides it from the count it reads at
+  the first yield, when a still-running body may yet assert; _counit_ therefore credits one assertion up front and
+  settles the question itself:
+  * A test that finishes before its first yield declines the credit, so _PHPUnit_ reaches the verdict natively, at
+    the right moment.
+  * A yielding test that performed no assertions is reported at the end of the run, as a late verdict — when
+    _counit_ can prove its count (see "Yields _counit_ cannot observe").
+  * Tests _PHPUnit_ already flagged itself, tests that declared they perform no assertions and tests that did not
+    pass are exempt, mirroring _PHPUnit_ 8/9's own gates. `--dont-report-useless-tests` disables all of it.
+  * A manual-approach test that requests no assertion credit and errors or skips only after its first yield is
+    flagged by _PHPUnit_ at that yield, where blocking mode exempts it. Pass the credit to _Counit::create()_.
+* **Deprecations, warnings and notices triggered after the first yield.** _PHPUnit_ 8/9 convert them into
+  exceptions through an error handler that is registered outside `runBare()` and removed at the first yield. While
+  the coroutine _PHPUnit_ runs on is suspended — the only time test coroutines run — _counit_ registers a handler of
+  its own that hands every diagnostic to _PHPUnit_'s converting handler: the exact `Error\*` exception is thrown at
+  the trigger site and the test is reported as errored at the end of the run, with blocking's summary and exit
+  code 2. The run's `convert*ToExceptions` settings and `@`-suppression stay _PHPUnit_'s own; as of
+  _PHPUnit_ 9.5.10 no deprecation is converted unless `convertDeprecationsToExceptions` is on.
+* **Output without an expectation.** The "test printed unexpected output" check (`--disallow-test-output`) is
+  never reported for output a test prints after its first yield. In the automatic approach that output is
+  swallowed by the coroutine's buffer; in the manual approach it reaches the terminal in one batch when the
+  callback ends.
