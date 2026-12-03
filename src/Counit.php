@@ -393,6 +393,7 @@ class Counit
             // decide about the next one. See VerdictSequencing.
             if (TimeLimit::enforcedForRun()
                 || OutputExpectations::disallowedForRun()
+                || CoverageContribution::requiredForRun()
                 || VerdictSequencing::activeForRun()
                 || ($caller instanceof TestCase
                     && (ExceptionExpectations::isRegisteredFor($caller)

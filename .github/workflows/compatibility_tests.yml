@@ -1500,3 +1500,33 @@ jobs:
           # line and 66.67% on the 12.5 one, while the counts are identical.
           grep -qF '(2/3)' /tmp/coverage.log
           grep -qF '(5/8)' /tmp/coverage.log
+
+      - name: Test Coverage Contribution Check
+        # --require-coverage-contribution (PHPUnit 13.2 and later) flags a test whose coverage
+        # window collected no executed line. Under Swoole that window closes at the first yield,
+        # so a test covering code only after a sleep was flagged too (Risky: 2 here, failing a
+        # --fail-on-risky run for a test that does contribute). While the option is active and
+        # coverage is collected, counit joins every test (see CoverageContribution; the notice
+        # on STDERR says so); without coverage PHPUnit does not check, and counit does not join.
+        run: |
+          if ! ./counit --help | grep -qF -- '--require-coverage-contribution'; then
+            echo 'PHPUnit has no --require-coverage-contribution option; skipped.'
+            exit 0
+          fi
+          rc=0
+          php -d pcov.directory=tests/regression/support ./counit -c phpunit.xml.dist \
+            --coverage-filter tests/regression/support --coverage-text \
+            --require-coverage-contribution --fail-on-risky \
+            tests/regression/CoverageContributionTest.php > /tmp/contribution.log 2> /tmp/contribution.err || rc=$?
+          cat /tmp/contribution.log /tmp/contribution.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 3, Assertions: 3, Risky: 1.' /tmp/contribution.log
+          grep -qF 'CoverageContributionTest::testDoesNotContribute' /tmp/contribution.log
+          test "$(grep -cF 'This test does not contribute to code coverage' /tmp/contribution.log)" -eq 1
+          if php -m | grep -qi '^swoole$'; then
+            grep -qF 'counit notice: --require-coverage-contribution is active' /tmp/contribution.err
+          fi
+          ./counit -c phpunit.xml.dist --require-coverage-contribution --fail-on-risky \
+            tests/regression/CoverageContributionTest.php > /tmp/contribution.log 2> /tmp/contribution.err
+          grep -qF 'OK (3 tests, 3 assertions)' /tmp/contribution.log
+          if grep -qF 'counit notice:' /tmp/contribution.err; then exit 1; fi

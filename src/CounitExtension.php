@@ -128,6 +128,7 @@ final class CounitExtension implements Extension
         TimeLimit::initialize($configuration);
         GlobalState::initialize($configuration);
         OutputExpectations::initialize($configuration);
+        CoverageContribution::initialize($configuration);
         UselessTests::initialize($configuration);
         VerdictSequencing::initialize($configuration);
 

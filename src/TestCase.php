@@ -301,6 +301,7 @@ class TestCase extends BaseTestCase
             if (DependencyMap::isProducer(static::class, $this->name())
                 || TimeLimit::enforcedForRun()
                 || OutputExpectations::disallowedForRun()
+                || CoverageContribution::requiredForRun()
                 || VerdictSequencing::activeForRun()
                 || VerdictSequencing::iteratesTest($this)
                 || GlobalState::isBackedUp(static::class, $this->name())
