@@ -6,7 +6,8 @@ namespace Deminy\Counit;
 
 use PHPUnit\Event\Code\TestMethod;
 use PHPUnit\Event\TestSuite\TestSuite;
-use PHPUnit\Metadata\Api\Dependencies;
+use PHPUnit\Metadata\DependsOnClass;
+use PHPUnit\Metadata\DependsOnMethod;
 
 /**
  * Which test methods other tests depend on -- the reverse of PHPUnit's #[Depends] graph.
@@ -21,11 +22,13 @@ use PHPUnit\Metadata\Api\Dependencies;
  * map says something depends on it (see the "join" path there).
  *
  * The map is built once, from the TestSuite\Loaded event, whose test collection is already
- * flattened to leaf tests. #[DependsOnClass] marks the whole target class: the class counts as
- * passed only once its TestSuite\Finished fires, which must not happen while tests of that class
- * are still in flight. The event fires before --filter is applied, so a producer whose dependents
- * were all filtered out of the run is still joined -- a harmless loss of that one test's
- * concurrency, never a correctness issue.
+ * flattened to leaf tests. Each test's event value object carries the metadata PHPUnit itself
+ * derives its dependencies from, so the map needs none of PHPUnit's internal classes.
+ * #[DependsOnClass] marks the whole target class: the class counts as passed only once its
+ * TestSuite\Finished fires, which must not happen while tests of that class are still in flight.
+ * The event fires before --filter is applied, so a producer whose dependents were all filtered
+ * out of the run is still joined -- a harmless loss of that one test's concurrency, never a
+ * correctness issue.
  *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
@@ -53,14 +56,12 @@ final class DependencyMap
                 continue;
             }
 
-            foreach (Dependencies::dependencies($test->className(), $test->methodName()) as $dependency) {
-                if ($dependency->targetIsClass()) {
-                    self::$producerClasses[$dependency->getTargetClassName()] = true;
-
-                    continue;
+            foreach ($test->metadata()->isDepends() as $dependency) {
+                if ($dependency instanceof DependsOnClass) {
+                    self::$producerClasses[$dependency->className()] = true;
+                } elseif ($dependency instanceof DependsOnMethod) {
+                    self::$producerMethods[$dependency->className() . '::' . $dependency->methodName()] = true;
                 }
-
-                self::$producerMethods[$dependency->getTarget()] = true;
             }
         }
     }
