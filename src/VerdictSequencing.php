@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Event\TestSuite\Started as TestSuiteStarted;
+use PHPUnit\Event\TestSuite\StartedSubscriber as TestSuiteStartedSubscriber;
+use PHPUnit\Event\TestSuite\TestSuite;
+use PHPUnit\Framework\Assert;
+use PHPUnit\Framework\TestCase as PhpunitTestCase;
+use PHPUnit\Runner\Extension\Facade;
 use PHPUnit\TextUI\Configuration\Configuration;
 
 /**
- * The run-level join switch for PHPUnit's verdict-sequencing options: the --stop-on-* family
+ * The join switch for PHPUnit's verdict-sequencing features. Per run: the --stop-on-* family
  * (defect/error/failure/warning/risky/deprecation/notice/skipped/incomplete, threshold forms
- * included), on PHPUnit 13 --repeat/--retry, and on PHPUnit 13.4+ --timeout (a time limit for the
- * whole run).
+ * included), on PHPUnit 13.3+ --repeat/--retry, and on PHPUnit 13.4+ --timeout (a time limit for
+ * the whole run). Per test: the #[Repeat] and #[Retry] attributes (PHPUnit 13.3+), which ask for
+ * the same repetition/retry sequencing for one test method only.
  *
  * All of these make PHPUnit decide something BETWEEN tests from the verdicts it has so far:
  * whether to start the next test at all (TestSuite::run() consults shouldStop() before each
@@ -35,6 +42,30 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * --stop-on-*, --repeat, --retry and --timeout options are explicit requests for sequenced
  * behavior that is otherwise silently wrong.
  *
+ * #[Repeat]/#[Retry] put the same request on a single test method, so only that method's
+ * repetitions/attempts are joined (iteratesTest()), silently, like every other per-test join;
+ * the rest of the run keeps its concurrency. Without the join the attributes degenerated exactly
+ * like the options -- and the run's assertion total was wrong too, since a repetition PHPUnit
+ * would have skipped ran its assertions. The repetitions of DIFFERENT tests cannot overlap
+ * either way: PHPUnit runs one test's repetitions in a loop on its own call stack, so the only
+ * way to let the next test start is to return from the current repetition -- which is the very
+ * moment PHPUnit reads its verdict. (Only a test's LAST repetition/attempt sequences nothing;
+ * leaving that one unjoined was considered and rejected: a 1/N gain for a rule that depends on
+ * how PHPUnit's loops consume the last verdict.)
+ *
+ * A retried test needs a barrier on top of the join (registerRetryBarrier()): PHPUnit collects
+ * the events of each attempt instead of dispatching them, and DISCARDS the collection of an
+ * attempt it retries. While a joined attempt waits, the tests still in flight go on, and
+ * whatever they do in that window belongs to the attempt as far as PHPUnit can tell: their
+ * assertions are harvested into the attempt's count, their deprecations, warnings and notices
+ * are events of the collection -- all gone with a failed attempt (measured: a run lost two of
+ * eight assertions, and a deprecation, a warning and a notice at once). So every in-flight
+ * coroutine is drained before a retried test's first attempt; nothing new starts until its last
+ * attempt is over, and the attempts have the run to themselves, as in blocking mode. The price
+ * is the overlap between the retried test and the tests still in flight when it starts. A
+ * repeated test needs no barrier: PHPUnit dispatches its repetitions' events as they happen.
+ * Neither do the options: with every test joined, nothing is in flight.
+ *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
 final class VerdictSequencing
@@ -42,6 +73,16 @@ final class VerdictSequencing
     private static bool $active = false;
 
     private static bool $noticeIssued = false;
+
+    /**
+     * Whether the installed PHPUnit can repeat/retry single tests (13.3+); resolved on first use.
+     */
+    private static ?bool $iterationSupported = null;
+
+    /**
+     * The assertions performed during the retry barrier's drains; see drainBeforeRetriedTest().
+     */
+    private static int $drainedAssertionCount = 0;
 
     /**
      * Remembers whether any verdict-sequencing option is active for this run; called from
@@ -90,6 +131,102 @@ final class VerdictSequencing
     public static function activeForRun(): bool
     {
         return self::$active;
+    }
+
+    /**
+     * Whether PHPUnit runs this test as one repetition of a repeated test or one attempt of a
+     * retried one -- through #[Repeat]/#[Retry] or --repeat/--retry -- and so reads its verdict,
+     * the moment it returns, to decide about the next repetition or attempt: such a test must be
+     * joined at its first yield. PHPUnit stamps the decision on the test object (after resolving
+     * attribute-over-option precedence and the method's eligibility), so this asks the object
+     * rather than re-deriving it from metadata.
+     *
+     * Both accessors are PHPUnit internals: before 13.3 they do not exist and nothing is
+     * repeated or retried; from 13.3 on, a failure to read them degrades to the non-joining
+     * behavior with a notice.
+     */
+    public static function iteratesTest(PhpunitTestCase $test): bool
+    {
+        self::$iterationSupported ??= Helper::phpunitIncludes(['13.3' => '13.3.0']);
+        if (!self::$iterationSupported) {
+            return false;
+        }
+
+        try {
+            return $test->totalRepetitions() > 1 || $test->maxAttempts() > 1;
+        } catch (\Throwable) {
+            Helper::notice('verdict-sequencing-iteration', 'could not read whether a test is repeated or retried (PHPUnit\'s internals have changed); #[Repeat] and #[Retry] may not react to tests that finish after their first yield.');
+
+            return false;
+        }
+    }
+
+    /**
+     * Registers the barrier a retried test needs on top of the join (see the class docblock);
+     * called from CounitExtension::bootstrap() under Swoole. The seam is the TestSuite\Started
+     * event of the suite PHPUnit wraps a retried test (each data set of one) in: the last event
+     * dispatched before the collecting starts. Test\PreparationStarted, where the global-state
+     * barrier drains, is already part of the collection.
+     */
+    public static function registerRetryBarrier(Facade $facade): void
+    {
+        // Nothing is retried before PHPUnit 13.3.
+        if (!(self::$iterationSupported ??= Helper::phpunitIncludes(['13.3' => '13.3.0']))) {
+            return;
+        }
+
+        $facade->registerSubscriber(new class implements TestSuiteStartedSubscriber {
+            #[\Override]
+            public function notify(TestSuiteStarted $event): void
+            {
+                VerdictSequencing::drainBeforeRetriedTest($event->testSuite());
+            }
+        });
+    }
+
+    /**
+     * Waits for every in-flight coroutine if the starting suite is the one of a retried test.
+     *
+     * This runs between two tests: what the draining coroutines assert lands in PHPUnit's
+     * assertion counter after the previous test's count was taken and before the counter is
+     * reset for the next one, where it would be wiped. It is counted here instead and added to
+     * the end-of-run correction of the total (drainedAssertionCount()); the per-test counts of
+     * the JUnit report come from Attribution, which the wait's bracket keeps informed, and the
+     * same bracket arms the handler that converts the diagnostics triggered meanwhile (see
+     * Diagnostics). No code-coverage window is open between two tests either, so the drain gets
+     * the one the end-of-run drain has (see Coverage); without it the lines the draining tests
+     * execute vanish from the aggregate report.
+     *
+     * @internal called by the subscriber registerRetryBarrier() registers
+     */
+    public static function drainBeforeRetriedTest(TestSuite $testSuite): void
+    {
+        try {
+            $retried = $testSuite->isForRetriedTestMethod();
+        } catch (\Throwable) {
+            Helper::notice('verdict-sequencing-retry-barrier', 'could not tell whether a test is retried (PHPUnit\'s internals have changed); what other tests assert or trigger while a #[Retry] test\'s failed attempt runs may be missing from the results.');
+
+            return;
+        }
+
+        if (!$retried || !Helper::isCoroutineFriendly()) {
+            return;
+        }
+
+        Coverage::startDrainWindow();
+        $before = Assert::getCount();
+        Attribution::awaitInFlightCoroutines();
+        self::$drainedAssertionCount += Assert::getCount() - $before;
+        Coverage::stopDrainWindow();
+    }
+
+    /**
+     * The assertions performed during the retry barrier's drains, which no per-test window of
+     * PHPUnit's saw; a term of the end-of-run correction in CounitExtension.
+     */
+    public static function drainedAssertionCount(): int
+    {
+        return self::$drainedAssertionCount;
     }
 
     /**

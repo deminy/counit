@@ -155,6 +155,22 @@ final class Attribution
     }
 
     /**
+     * Waits, on the coroutine PHPUnit itself runs on, until no other coroutine is in flight: the
+     * barrier in front of a test with backed-up global state (see GlobalState) and in front of
+     * a retried test (see VerdictSequencing). The wait is a yield of that coroutine like any
+     * other, so it is bracketed with suspended()/resumed(): the assertions, diagnostics and
+     * handler changes of the tests that finish meanwhile stay their own.
+     */
+    public static function awaitInFlightCoroutines(): void
+    {
+        self::suspended();
+        while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
+            Coroutine::sleep(0.01);
+        }
+        self::resumed();
+    }
+
+    /**
      * Whether the test's coroutine was ever observed running unattributed code -- in which case
      * its own per-test tally is an undercount and proves nothing.
      */

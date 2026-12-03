@@ -164,6 +164,10 @@ final class CounitExtension implements Extension
             // yield, which PHPUnit's own converting handler no longer sees; see Diagnostics.
             Diagnostics::initialize();
 
+            // A #[Retry] test waits for the tests in flight before its first attempt; see
+            // VerdictSequencing.
+            VerdictSequencing::registerRetryBarrier($facade);
+
             // The reverse #[Depends] graph has to be known before the first producer runs, and
             // this event carries the whole (already flattened) suite. See DependencyMap.
             $facade->registerSubscriber(new class implements TestSuiteLoadedSubscriber {
@@ -225,11 +229,7 @@ final class CounitExtension implements Extension
                         // but never wiped, exactly the bucket the end-of-run total correction
                         // already handles.
                         if (GlobalState::isBackedUp($test->className(), $test->methodName())) {
-                            Attribution::suspended();
-                            while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
-                                Coroutine::sleep(0.01);
-                            }
-                            Attribution::resumed();
+                            Attribution::awaitInFlightCoroutines();
                         }
                     }
 
@@ -372,7 +372,10 @@ final class CounitExtension implements Extension
                     // covers assertions counted directly on a test object -- bypassing the static
                     // counter -- after PHPUnit had already reported that test, e.g. an
                     // addToAssertionCount() call made after a sleep/IO yield from the body's tail
-                    // or from a relocated tearDown(); see Counit::lateAssertionCount(). The summary
+                    // or from a relocated tearDown(); see Counit::lateAssertionCount(). One more
+                    // term, zero in most runs: the assertions performed while a #[Retry] test
+                    // waited for the tests in flight, between two windows; see
+                    // VerdictSequencing::drainBeforeRetriedTest(). The summary
                     // is printed from the collector only after this event completes, so adjusting
                     // the collector here makes the reported total match a blocking (non-Swoole)
                     // run exactly. The collector has no public mutator (it is fed by events that
@@ -417,7 +420,7 @@ final class CounitExtension implements Extension
                     // verdicts and the real durations. See HistoryCorrector.
                     HistoryCorrector::correct();
 
-                    $delta = Assert::getCount() - Counit::$creditedAssertionCount + Counit::lateAssertionCount();
+                    $delta = Assert::getCount() - Counit::$creditedAssertionCount + Counit::lateAssertionCount() + VerdictSequencing::drainedAssertionCount();
                     if ($delta !== 0) {
                         $corrected = false;
                         try {

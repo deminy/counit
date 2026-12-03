@@ -1002,8 +1002,8 @@ jobs:
           JSON
 
       - name: Test Verdict-Sequencing Options
-        # The --stop-on-* family (and, on PHPUnit 13, --repeat/--retry, and on 13.4+ the run-wide
-        # --timeout) makes PHPUnit decide
+        # The --stop-on-* family (and, on PHPUnit 13.3+, --repeat/--retry and the #[Repeat]/#[Retry]
+        # attributes, and on 13.4+ the run-wide --timeout) makes PHPUnit decide
         # BETWEEN tests from the verdicts it has so far -- but under counit a post-yield verdict
         # used to exist only after the whole loop had finished: --stop-on-failure never stopped,
         # --repeat ran every repetition, and --retry never retried exactly the flaky post-yield
@@ -1042,6 +1042,45 @@ jobs:
             ./counit -c phpunit.xml.dist --retry 3 tests/regression/FlakyRetryTest.php > /tmp/vs.log 2> /dev/null || rc=$?
             test "$rc" -eq 0
             grep -qF 'OK (1 test, 1 assertion)' /tmp/vs.log
+            # The #[Repeat]/#[Retry] attributes sequence one test: its repetitions/attempts are
+            # joined (one failure, the remaining repetitions skipped; the flaky test retried),
+            # while the run is not serialized -- so no notice, with or without Swoole.
+            rc=0
+            ./counit -c phpunit.xml.dist tests/regression/RepeatAttributeTest.php > /tmp/vs.log 2> /tmp/vs.err || rc=$?
+            cat /tmp/vs.log /tmp/vs.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 9, Assertions: 9, Failures: 3, Skipped: 3.' /tmp/vs.log
+            grep -qF 'There was 1 retried test:' /tmp/vs.log
+            if grep -qF 'counit notice' /tmp/vs.err; then exit 1; fi
+            rc=0
+            ./counit -c phpunit.xml.dist tests/regression/RepeatAttributeManualTest.php > /tmp/vs.log 2> /tmp/vs.err || rc=$?
+            cat /tmp/vs.log /tmp/vs.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 4, Assertions: 3, Failures: 1, Skipped: 2.' /tmp/vs.log
+            if grep -qF 'counit notice' /tmp/vs.err; then exit 1; fi
+            # A retried test also waits for the tests in flight before its first attempt: PHPUnit
+            # discards the events of an attempt it retries, and with them the assertions and
+            # the deprecation of a test that finishes meanwhile (the run printed 6 assertions
+            # and no deprecation). No coverage window is open during that wait, so counit
+            # opens one: without it the lines that test covers are missing (0/8). Also here: a
+            # data provider, a test that never passes, and the manual approach.
+            rc=0
+            php -d pcov.directory=tests/regression/support ./counit -c phpunit.xml.dist \
+              --coverage-filter tests/regression/support --coverage-text \
+              tests/regression/RetryAttributeTest.php > /tmp/vs.log 2> /tmp/vs.err || rc=$?
+            cat /tmp/vs.log /tmp/vs.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 7, Assertions: 8, Failures: 1, Deprecations: 1.' /tmp/vs.log
+            grep -qF 'There were 4 retried tests:' /tmp/vs.log
+            grep -qF '(1/3)' /tmp/vs.log
+            grep -qF '(3/8)' /tmp/vs.log
+            if grep -qF 'counit notice' /tmp/vs.err; then exit 1; fi
+            rc=0
+            ./counit -c phpunit.xml.dist tests/regression/RetryAttributeManualTest.php > /tmp/vs.log 2> /tmp/vs.err || rc=$?
+            cat /tmp/vs.log /tmp/vs.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 2, Assertions: 2, Failures: 1.' /tmp/vs.log
+            if grep -qF 'counit notice' /tmp/vs.err; then exit 1; fi
           fi
           if ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
             # --timeout (PHPUnit 13.4+) limits the whole run: the first test passes, the second is

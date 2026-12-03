@@ -296,11 +296,13 @@ class TestCase extends BaseTestCase
             // A run with a verdict-sequencing option active (--stop-on-*, --repeat, --retry)
             // joins every test as well: PHPUnit decides between tests from the verdicts it has
             // so far, and only a joined test's verdict is final before that decision. The run
-            // serializes for the duration; see VerdictSequencing.
+            // serializes for the duration; see VerdictSequencing. A test carrying #[Repeat] or
+            // #[Retry] takes the same join for its own repetitions/attempts only.
             if (DependencyMap::isProducer(static::class, $this->name())
                 || TimeLimit::enforcedForRun()
                 || OutputExpectations::disallowedForRun()
                 || VerdictSequencing::activeForRun()
+                || VerdictSequencing::iteratesTest($this)
                 || GlobalState::isBackedUp(static::class, $this->name())
                 || PostConditions::isCustomizedFor(static::class)) {
                 // The body will have fully run before this method returns, so PHPUnit's own

@@ -384,12 +384,16 @@ class Counit
             // not join. Mocks are registered inside setUp()/the body, so this too is only
             // checkable here; as on the other join paths no assertion credit is applied -- the
             // verification counts its one assertion per mock natively. See MockExpectations.
+            // A test PHPUnit repeats or retries (#[Repeat]/#[Retry], --repeat/--retry) joins as
+            // well: PHPUnit reads each repetition's verdict the moment runBare() returns, to
+            // decide about the next one. See VerdictSequencing.
             if (TimeLimit::enforcedForRun()
                 || OutputExpectations::disallowedForRun()
                 || VerdictSequencing::activeForRun()
                 || ($caller instanceof TestCase
                     && (ExceptionExpectations::isRegisteredFor($caller)
                         || $caller->expectsOutput()
+                        || VerdictSequencing::iteratesTest($caller)
                         || GlobalState::isBackedUp($caller::class, $caller->name())
                         || PostConditions::isCustomizedFor($caller::class)
                         || MockExpectations::isVerifiableFor($caller)))) {
