@@ -186,7 +186,15 @@ class Counit
             $testValueObject = $caller instanceof TestCase ? $caller->valueObjectForEvents() : null;
             $testId          = $testValueObject?->id();
 
-            $id = Coroutine::create(function () use ($callable, $caller, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description): void {
+            // As of Swoole 6.3 every coroutine has its own error_reporting() level and a new one no
+            // longer starts with its creator's. The body must see the creator's level, as it does
+            // in blocking mode: PHPUnit masks the level while a test runs, to keep PHP quiet about
+            // a diagnostic its own handler has recorded -- without it PHP prints the diagnostic raw.
+            // A no-op on older Swoole releases, where the level is shared.
+            $errorReporting = error_reporting();
+
+            $id = Coroutine::create(function () use ($callable, $caller, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
+                error_reporting($errorReporting);
                 Attribution::coroutineStarted($testId);
                 Diagnostics::coroutineStarted($caller);
                 HandlerIsolation::sliceStarted();
@@ -604,7 +612,11 @@ class Counit
         $capturedOutput   = '';
         $outputLevelDelta = 0;
 
-        Coroutine::create(function () use ($callable, $caller, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta): void {
+        // The body starts with its creator's error_reporting() level; see create().
+        $errorReporting = error_reporting();
+
+        Coroutine::create(function () use ($callable, $caller, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+            error_reporting($errorReporting);
             Attribution::coroutineStarted($testId);
             Diagnostics::coroutineStarted($caller);
             HandlerIsolation::sliceStarted();
