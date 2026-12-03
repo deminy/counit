@@ -80,6 +80,8 @@ jobs:
           if ! command -v "phpize$php_version" > /dev/null; then
             sudo apt-get install -y -q "php$php_version-dev"
           fi
+          # Swoole 5.1's configure script requires the brotli headers.
+          sudo apt-get install -y -q libbrotli-dev
           curl -fsSL --retry 3 "https://pecl.php.net/get/swoole-$version.tgz" | tar -xz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/swoole-$version"
           "phpize$php_version"
