@@ -235,9 +235,13 @@ final class CoroutineGroup
         $waitGroup = new WaitGroup();
         $waitGroup->add(count($callables));
         $thrown = null;
+        // Each callable starts with its creator's error_reporting() level, as it does when run
+        // directly: as of Swoole 6.3 a new coroutine no longer inherits it (see Counit::create()).
+        $errorReporting = error_reporting();
 
         foreach ($callables as $callable) {
-            Coroutine::create(static function () use ($callable, $waitGroup, &$thrown): void {
+            Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
+                error_reporting($errorReporting);
                 try {
                     $callable();
                 } catch (\Throwable $e) {

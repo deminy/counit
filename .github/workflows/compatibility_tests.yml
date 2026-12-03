@@ -66,7 +66,7 @@ jobs:
           set -o pipefail
           ./counit --testsuite compatibility 2> /tmp/compatibility.err | tee /tmp/compatibility.log
           cat /tmp/compatibility.err
-          grep -qF 'OK (51 tests, 68 assertions)' /tmp/compatibility.log
+          grep -qF 'OK (55 tests, 72 assertions)' /tmp/compatibility.log
           # (Not "! grep": bash's errexit ignores a negated command unless it is the last one.)
           if grep -qF 'counit notice:' /tmp/compatibility.err; then exit 1; fi
 

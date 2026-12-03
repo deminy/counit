@@ -288,7 +288,14 @@ class Counit
                 self::recordTestStarting($key);
             }
 
-            $id = Coroutine::create(function () use ($callable, $caller, $key, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta, $description): void {
+            // As of Swoole 6.3 every coroutine has its own error_reporting() level and a new one no
+            // longer starts with its creator's. The body must see the creator's level, as it does
+            // in blocking mode (e.g. one a bootstrap file or setUpBeforeClass() has set). A no-op
+            // on older Swoole releases, where the level is shared.
+            $errorReporting = error_reporting();
+
+            $id = Coroutine::create(function () use ($callable, $caller, $key, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
+                error_reporting($errorReporting);
                 Attribution::coroutineStarted($key);
                 Diagnostics::coroutineStarted();
                 $obHandle = $captureOutput ? OutputCapture::start() : null;
@@ -556,7 +563,11 @@ class Counit
         $capturedOutput   = '';
         $outputLevelDelta = 0;
 
-        Coroutine::create(function () use ($callable, $key, $done, &$result, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta): void {
+        // The body starts with its creator's error_reporting() level; see create().
+        $errorReporting = error_reporting();
+
+        Coroutine::create(function () use ($callable, $key, $done, &$result, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+            error_reporting($errorReporting);
             Attribution::coroutineStarted($key);
             Diagnostics::coroutineStarted();
             $obHandle = $captureOutput ? OutputCapture::start() : null;
