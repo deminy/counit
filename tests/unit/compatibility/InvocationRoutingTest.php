@@ -39,6 +39,15 @@ class InvocationRoutingTest extends TestCase
         self::assertFalse(Helper::invocationRunsTests(['counit', '--version']));
     }
 
+    /**
+     * PHPUnit 13.5 added a command that ends in a direct exit() like the others. An older PHPUnit
+     * rejects the option, which is invalid usage and takes the blocking path as well.
+     */
+    public function testCliCommandAddedInPhpunit135TakesBlockingPath(): void
+    {
+        self::assertFalse(Helper::invocationRunsTests(['counit', '--show-effective-configuration']));
+    }
+
     public function testInvalidUsageTakesBlockingPath(): void
     {
         self::assertFalse(Helper::invocationRunsTests(['counit', '--no-such-option']));

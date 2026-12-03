@@ -112,10 +112,11 @@ class Helper
                 'generateConfiguration', 'migrateConfiguration', 'validateConfiguration',
                 'hasAtLeastVersion', 'version', 'checkPhpConfiguration', 'checkVersion', 'help',
                 'warmCoverageCache', 'listSuites', 'listGroups', 'listTestIds', 'listTests',
-                'hasListTestsXml', 'listTestFiles',
+                'hasListTestsXml', 'listTestFiles', 'showEffectiveConfiguration',
             ];
             foreach ($commands as $command) {
-                // validateConfiguration and listTestIds exist only as of PHPUnit 13.
+                // validateConfiguration and listTestIds exist only as of PHPUnit 13,
+                // showEffectiveConfiguration as of PHPUnit 13.5.
                 if (method_exists($cliConfiguration, $command) && $cliConfiguration->{$command}() === true) {
                     return false;
                 }
