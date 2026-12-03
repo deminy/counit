@@ -285,6 +285,7 @@ class Counit
                     // terminal, just in one batch instead of interleaved.
                     if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
                         echo $capturedOutput;
+                        OutputCapture::recordLate($testValueObject, $capturedOutput);
                         $capturedOutput = '';
                     }
 
@@ -509,8 +510,12 @@ class Counit
      * Null is returned when no Test\Finished event was observed for the test (it was skipped or
      * failed before it was prepared -- PHPUnit only emits the event for prepared tests), or --
      * under segment accounting -- when counit never ran a coroutine for it (a process-isolated
-     * test, or a test that never went through create()): in both cases nothing of the test's own
-     * ran after PHPUnit counted it, so PHPUnit's number is already the right one.
+     * test, or a test that never went through create()) and attributed no assertion to another
+     * test while it ran: in both cases nothing of the test's own ran after PHPUnit counted it,
+     * and nothing foreign was counted into it, so PHPUnit's number is already the right one.
+     * (A test without a coroutine that waits on the coroutine PHPUnit runs on gets the
+     * assertions other tests' coroutines perform meanwhile counted into its window; those are
+     * taken off again.)
      */
     public static function correctedAssertionCountFor(string $testId): ?int
     {
@@ -524,7 +529,12 @@ class Counit
 
         if (Attribution::$enabled) {
             if (!Attribution::observedCoroutineFor($testId)) {
-                return null;
+                // Nothing of the test's own ran late, but it may have waited on the coroutine
+                // PHPUnit runs on while other tests' coroutines performed assertions: those
+                // were counted into its window, and are reported for their own tests.
+                $foreign = Attribution::foreignFor($testId);
+
+                return $foreign > 0 ? max(0, $emitted - $foreign) : null;
             }
 
             $instanceOnly = max(0, $emitted - $credit - Attribution::harvestedFor($testId)) + $late;

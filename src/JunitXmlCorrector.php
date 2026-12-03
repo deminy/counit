@@ -125,6 +125,7 @@ class JunitXmlCorrector
             }
 
             self::writeDeferredVerdicts($document);
+            self::writeLateOutput($document);
 
             // Recompute every testsuite aggregate from its (now corrected) descendant testcases.
             // The failures/errors/skipped aggregates count the verdict elements just written (and
@@ -374,6 +375,48 @@ class JunitXmlCorrector
             $fault = $document->createElement($type, Xml::prepareString($buffer));
             $fault->setAttribute('type', $eventThrowable->className());
             $testCase->appendChild($fault);
+        }
+    }
+
+    /**
+     * Writes the `system-out` element of every test whose output PHPUnit never saw: a test that
+     * was reported at its first yield prints when its coroutine finishes, after PHPUnit stopped
+     * the test's output buffer (see OutputCapture::recordLate()). Mirrors
+     * JunitXmlLogger::handleFinish(): the element holds the test's output and follows its
+     * verdict element. Output PHPUnit did capture before the yield (manual approach) comes
+     * first. Elements are matched by class and name like the verdicts above.
+     */
+    private static function writeLateOutput(\DOMDocument $document): void
+    {
+        $byClassAndName = [];
+        foreach (OutputCapture::lateOutput() as $late) {
+            if ($late['test'] instanceof TestMethod) {
+                $byClassAndName[$late['test']->className()][$late['test']->name()] = $late['output'];
+            }
+        }
+
+        if ($byClassAndName === []) {
+            return;
+        }
+
+        foreach ($document->getElementsByTagName('testcase') as $testCase) {
+            $className = $testCase->getAttribute('class');
+            $name      = $testCase->getAttribute('name');
+            if (!isset($byClassAndName[$className][$name])) {
+                continue;
+            }
+
+            $output = $byClassAndName[$className][$name];
+            unset($byClassAndName[$className][$name]);
+
+            $existing = $testCase->getElementsByTagName('system-out')->item(0);
+            if ($existing !== null) {
+                $existing->appendChild($document->createTextNode(Xml::prepareString($output)));
+
+                continue;
+            }
+
+            $testCase->appendChild($document->createElement('system-out', Xml::prepareString($output)));
         }
     }
 

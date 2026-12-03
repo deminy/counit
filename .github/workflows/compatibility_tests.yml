@@ -579,6 +579,15 @@ jobs:
                 grep -qF 'OK (5 tests, 5 assertions)' /tmp/output.log ;;
             esac
           done
+          # The JUnit report carries the output of a test that prints without expecting output,
+          # also when it prints after its first yield: PHPUnit has stopped the test's buffer by
+          # then, so counit writes the `system-out` element itself (see
+          # OutputCapture::recordLate()). Identical with and without Swoole.
+          ./counit -c phpunit.xml.dist --log-junit /tmp/output-junit.xml tests/regression/OutputPollutionTest.php > /dev/null 2>&1
+          test "$(grep -c '<system-out>' /tmp/output-junit.xml)" -eq 3
+          for i in 1 2 3; do
+            grep -qF "<system-out>N${i}-pre;N${i}-post;</system-out>" /tmp/output-junit.xml
+          done
           # Without --disallow-test-output a printing test stays green ...
           rc=0
           ./counit -c phpunit.xml.dist tests/regression/OutputRiskyTest.php > /tmp/output.log 2>&1 || rc=$?
@@ -893,6 +902,17 @@ jobs:
               "testBeforeTheSkippedOne": "1",
               "testSkippedFromSetUp": "0",
               "testAfterTheSkippedOne": "3"
+          }
+          JSON
+          # A test without a coroutine of its own that waits on the coroutine PHPUnit runs on:
+          # the assertions the previous test's coroutine performs meanwhile are counted into its
+          # window, and used to be reported for both tests (7 in the report, 5 in the summary).
+          ./counit -c phpunit.xml.dist --log-junit /tmp/junit-main.xml tests/regression/JunitMainYieldTest.php | tee /tmp/junit-main.log
+          grep -qF 'OK (2 tests, 5 assertions)' /tmp/junit-main.log
+          php /tmp/check-junit.php /tmp/junit-main.xml 5 <<'JSON'
+          {
+              "testAssertsTwiceAfterYield": "2",
+              "testWaitsWithoutCoroutine": "3"
           }
           JSON
 

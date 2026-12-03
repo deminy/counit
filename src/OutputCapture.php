@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Event\Code\Test;
 use PHPUnit\Framework\TestCase\OutputBuffer;
 
 /**
@@ -41,6 +42,14 @@ final class OutputCapture
     private static int $nextHandle = 0;
 
     private static ?bool $retainsFlushedOutput = null;
+
+    /**
+     * Per test ID: the output of the test's coroutines that finished after PHPUnit had stopped
+     * the test's output buffer, in the order they finished.
+     *
+     * @var array<string, array{test: Test, output: string}>
+     */
+    private static array $lateOutput = [];
 
     /**
      * Opens a capture buffer on the current coroutine.
@@ -114,6 +123,31 @@ final class OutputCapture
         unset(self::$captures[$handle]);
 
         return [$captured, 0];
+    }
+
+    /**
+     * Remembers output that could only go straight to the terminal: its test was reported at
+     * its first yield, so PHPUnit never saw it and the JUnit report lacks the test's
+     * `system-out` element. JunitXmlCorrector writes it from here.
+     */
+    public static function recordLate(?Test $test, string $output): void
+    {
+        if ($test === null || $output === '') {
+            return;
+        }
+
+        self::$lateOutput[$test->id()] ??= ['test' => $test, 'output' => ''];
+        self::$lateOutput[$test->id()]['output'] .= $output;
+    }
+
+    /**
+     * The recorded output, for JunitXmlCorrector.
+     *
+     * @return list<array{test: Test, output: string}>
+     */
+    public static function lateOutput(): array
+    {
+        return array_values(self::$lateOutput);
     }
 
     /**

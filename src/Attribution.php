@@ -51,6 +51,15 @@ final class Attribution
     private static array $harvested = [];
 
     /**
+     * Per test (keyed the same way): the assertions attributed to OTHER tests while PHPUnit was
+     * running this one -- their coroutines ran while this test waited on the coroutine PHPUnit
+     * runs on. They are part of the window PHPUnit harvested into this test.
+     *
+     * @var array<string, int>
+     */
+    private static array $foreign = [];
+
+    /**
      * Tests counit ran -- and therefore observed -- a coroutine for. A test without one (a
      * process-isolated test, or a test that never went through Counit::create()) had nothing of
      * its own run after PHPUnit reported it, so PHPUnit's number is already exact.
@@ -237,6 +246,11 @@ final class Attribution
         return self::$harvested[$testId] ?? 0;
     }
 
+    public static function foreignFor(string $testId): int
+    {
+        return self::$foreign[$testId] ?? 0;
+    }
+
     public static function observedCoroutineFor(string $testId): bool
     {
         return isset(self::$observedCoroutines[$testId]);
@@ -336,7 +350,12 @@ final class Attribution
             // resets the counter at each test's start, which happens while no owner is current
             // (the previous test's Finished event released the counter), so this is belt and
             // braces -- but a negative delta must never shrink an owner's tally.
-            self::$own[self::$current] = (self::$own[self::$current] ?? 0) + max(0, $now - self::$mark);
+            $delta                     = max(0, $now - self::$mark);
+            self::$own[self::$current] = (self::$own[self::$current] ?? 0) + $delta;
+
+            if (self::$mainOwner !== null && self::$mainOwner !== self::$current) {
+                self::$foreign[self::$mainOwner] = (self::$foreign[self::$mainOwner] ?? 0) + $delta;
+            }
         }
 
         self::$mark    = $now;
