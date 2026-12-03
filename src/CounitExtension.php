@@ -357,6 +357,8 @@ final class CounitExtension implements Extension
                     Coverage::startDrainWindow();
                     while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
                         Coroutine::sleep(0.2);
+                        // After SIGINT, tests end the sleep they are in; see Signals.
+                        Signals::applyInterrupt();
                     }
                     Coverage::stopDrainWindow();
                     Diagnostics::resumed();

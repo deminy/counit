@@ -408,7 +408,7 @@ class Counit
 
                 $joining = true;
                 Attribution::suspended();
-                $done->pop();
+                Signals::join($done, is_int($id) ? $id : -1, $thrown);
                 Attribution::resumed();
 
                 // The joined body has fully run: replay its captured output into PHPUnit's
@@ -420,7 +420,7 @@ class Counit
                 OutputCapture::replayLevelMismatch($outputLevelDelta);
 
                 // Set by reference from inside the coroutine, which PHPStan cannot see.
-                if ($thrown !== null) { // @phpstan-ignore notIdentical.alwaysFalse
+                if ($thrown !== null) {
                     throw $thrown;
                 }
 
@@ -594,8 +594,13 @@ class Counit
     {
         if (Helper::isCoroutineFriendly()) {
             Attribution::suspended();
-            Coroutine::sleep($seconds);
-            Attribution::resumed();
+
+            // The sleep throws when the coroutine is aborted (see Signals).
+            try {
+                Coroutine::sleep($seconds);
+            } finally {
+                Attribution::resumed();
+            }
         } else {
             \sleep($seconds);
         }
@@ -640,7 +645,7 @@ class Counit
         // The body starts with its creator's error_reporting() level; see create().
         $errorReporting = error_reporting();
 
-        Coroutine::create(function () use ($callable, $caller, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+        $id = Coroutine::create(function () use ($callable, $caller, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
             error_reporting($errorReporting);
             Attribution::coroutineStarted($testId);
             Diagnostics::coroutineStarted($caller);
@@ -679,7 +684,7 @@ class Counit
         // yielded. Re-claim the assertion counter, then hand it over for the wait.
         Attribution::resumed();
         Attribution::suspended();
-        $done->pop();
+        Signals::join($done, is_int($id) ? $id : -1, $thrown);
         Attribution::resumed();
 
         // Replay the body's output inside PHPUnit's still-open output buffer, and reproduce any

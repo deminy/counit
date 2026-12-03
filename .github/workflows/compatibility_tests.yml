@@ -1120,6 +1120,131 @@ jobs:
             grep -qF 'Tests: 2, Assertions: 1, Errors: 1.' /tmp/vs.log
           fi
 
+      - name: Test Signals While Waiting
+        # PHPUnit aborts a test with an exception thrown by its SIGALRM handler when a time limit
+        # is exceeded (--timeout for the run, PHPUnit 13.4+; --enforce-time-limit for a test), and
+        # notes an interrupt in its SIGINT handler (PHPUnit 13.2+). PHP runs a signal handler only
+        # when PHP code runs, so under counit a test waiting in a hooked sleep used to be aborted
+        # when the sleep ended: the 20-second sleeps below ran to their end, and PHPUnit 13.5's
+        # watchdog killed the --timeout runs first (exit code 137, no summary). The waits counit
+        # owns now wake up to let the handler run, then abort the joined coroutine or, after
+        # SIGINT, end the sleep (see Signals). Summary, exit code and STDERR are identical with
+        # and without Swoole, and every run must end long before the sleep does. Aborting needs
+        # Swoole 6.1+: on Swoole 5.1 only the summary is asserted. The --timeout and SIGINT legs
+        # are feature-detected (PHPUnit 12.5 has neither; before 13.2 SIGINT ends the process).
+        run: |
+          php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
+          # Runs "$@" with its output in /tmp/sig.log and /tmp/sig.err; sets rc and elapsed.
+          timed() {
+            local start=$SECONDS
+            rc=0
+            "$@" > /tmp/sig.log 2> /tmp/sig.err || rc=$?
+            elapsed=$((SECONDS - start))
+            cat /tmp/sig.log /tmp/sig.err
+            echo "exit code $rc after $elapsed seconds"
+          }
+          # Runs "$@" in the background and sends it SIGINT two seconds after InterruptTest's
+          # third test has started.
+          interrupted() {
+            local start=$SECONDS
+            rc=0
+            "$@" > /tmp/sig.log 2> /tmp/sig.err &
+            local pid=$!
+            until grep -qF 'the third test is running' /tmp/sig.err; do
+              test $((SECONDS - start)) -lt 30
+              sleep 0.2
+            done
+            sleep 2
+            kill -INT "$pid"
+            wait "$pid" || rc=$?
+            elapsed=$((SECONDS - start))
+            cat /tmp/sig.log /tmp/sig.err
+            echo "exit code $rc after $elapsed seconds"
+          }
+          aborts=1
+          if php -r 'exit(extension_loaded("swoole") && version_compare(phpversion("swoole"), "6.1.0", "<") ? 0 : 1);'; then
+            aborts=0
+          fi
+          phpunitVersion=$(php -r 'require "vendor/autoload.php"; echo PHPUnit\Runner\Version::id();')
+          newer() { php -r 'exit(version_compare(preg_replace("/-.*/", ".0", $argv[1]), $argv[2], ">=") ? 0 : 1);' "$phpunitVersion" "$1"; }
+
+          # --enforce-time-limit: the test is risky after its 1-second limit, not after its sleep.
+          timed ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 tests/regression/TimeLimitOverrunTest.php
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 1, Risky: 1.' /tmp/sig.log
+          grep -qF 'This test was aborted after 1 second' /tmp/sig.log
+          grep -qF 'the body was unwound' /tmp/sig.err
+          if grep -qF 'the body went on after the sleep' /tmp/sig.err; then exit 1; fi
+          if [ "$aborts" -eq 1 ]; then test "$elapsed" -lt 10; fi
+
+          if ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
+            # --timeout: a test in a hooked sleep (both approaches), a test whose
+            # CoroutineGroup::run() callables are, a test that never yields, and the first
+            # together with --stop-on-failure. The test is aborted at the limit, its finally
+            # block and tearDown() run, no further test is started, exit code 124.
+            for target in 'RunTimeLimitOverrunTest.php --filter testHookedSleep' \
+                          'RunTimeLimitOverrunTest.php --filter testCoroutineGroup' \
+                          'RunTimeLimitOverrunTest.php --filter testNeverYields' \
+                          'RunTimeLimitOverrunTest.php --filter testHookedSleep --stop-on-failure' \
+                          'RunTimeLimitOverrunManualTest.php'; do
+              # shellcheck disable=SC2086
+              timed ./counit -c phpunit.xml.dist --timeout 2 tests/regression/$target
+              test "$rc" -eq 124
+              test "$elapsed" -lt 10
+              grep -qF 'The time limit of 2 seconds for the test run was exceeded.' /tmp/sig.log
+              grep -qF 'TimeLimitExceededException: This test was aborted because the time limit of 2 seconds for the test run was exceeded' /tmp/sig.log
+              grep -qF 'Tests: 1, Assertions: 0, Errors: 1.' /tmp/sig.log
+              grep -qF 'tearDown() ran' /tmp/sig.err
+              case "$target" in
+                *testNeverYields*) ;;
+                *) grep -qF 'the body was unwound' /tmp/sig.err ;;
+              esac
+              if grep -qF -e 'the body went on after the sleep' -e 'a test was started after the time limit' /tmp/sig.err; then exit 1; fi
+            done
+            # A limit that is exceeded between two tests, in an after-last-test method. PHPUnit
+            # 13.4 notices when the next test has started and aborts that one; 13.5 aborts the
+            # method and starts no further test.
+            timed ./counit -c phpunit.xml.dist --timeout 2 tests/regression/RunTimeLimitGap
+            test "$rc" -eq 124
+            test "$elapsed" -lt 10
+            grep -qF 'The time limit of 2 seconds for the test run was exceeded.' /tmp/sig.log
+            if newer 13.5.0; then
+              grep -qF 'Tests: 1, Assertions: 1, Errors: 1.' /tmp/sig.log
+              grep -qF 'This method was aborted because the time limit of 2 seconds for the test run was exceeded' /tmp/sig.log
+            else
+              grep -qF 'Tests: 2, Assertions: 1, Errors: 1.' /tmp/sig.log
+            fi
+            if grep -qF 'a second test was started after the time limit' /tmp/sig.err; then exit 1; fi
+            # A limit that is not exceeded changes nothing about --stop-on-failure.
+            timed ./counit -c phpunit.xml.dist --timeout 20 --stop-on-failure tests/regression/StopOnFailureTest.php
+            test "$rc" -eq 1
+            grep -qF 'Tests: 1, Assertions: 2, Failures: 1.' /tmp/sig.log
+          fi
+
+          if grep -qF 'registerInterruptHandler' vendor/phpunit/phpunit/src/TextUI/Application.php; then
+            # SIGINT while the third test is in its 20-second sleep: the
+            # sleep ends, the test passes and the run ends with its summary. An interrupted run
+            # exits with 130 as of PHPUnit 13.5, and with the code of its result before.
+            interruptedCode=1
+            if newer 13.5.0; then interruptedCode=130; fi
+            # Every test joined (--stop-on-error): the fourth test is never started, as in
+            # blocking mode.
+            interrupted ./counit -c phpunit.xml.dist --stop-on-error tests/regression/InterruptTest.php
+            test "$rc" -eq "$interruptedCode"
+            test "$elapsed" -lt 12
+            grep -qF 'Tests: 3, Assertions: 3, Failures: 1.' /tmp/sig.log
+            # No join: under Swoole all four tests were started before the signal, so all four
+            # are reported; the run still ends at once.
+            interrupted ./counit -c phpunit.xml.dist tests/regression/InterruptTest.php
+            test "$rc" -eq "$interruptedCode"
+            test "$elapsed" -lt 12
+            if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+              grep -qF 'Tests: 4, Assertions: 4, Failures: 1.' /tmp/sig.log
+            else
+              grep -qF 'Tests: 3, Assertions: 3, Failures: 1.' /tmp/sig.log
+            fi
+          fi
+
       - name: Test Late Failure/Error Handling
         # A failure or error that happens only after the test's first yield -- a body
         # assertion/exception, a relocated tearDown()/#[After] throwable, or a Counit::defer()

@@ -18,7 +18,7 @@ use Deminy\Counit\TestCase;
  * silently skips enforcement without it).
  *
  * The sleeps are generous on purpose: at the exact boundary (a sleep(N) under an N-second limit)
- * even blocking PHPUnit is flaky, and counit is documented as marginally more lenient there.
+ * even blocking PHPUnit is flaky, and so is counit.
  *
  * @internal
  * @coversNothing
@@ -35,7 +35,7 @@ class TimeLimitAutomaticTest extends TestCase
         sleep(3);
 
         // Must never be reached under a 1-second limit: blocking PHPUnit aborts the sleep at the
-        // limit; under Swoole the joined coroutine is aborted at the sleep's end, before this line.
+        // limit, and so does counit (on Swoole 5.1 at the sleep's end, still before this line).
         // The aborted test is flagged risky twice -- "aborted after 1 second" and, having reached
         // no assertion, "did not perform any assertions" -- in both modes alike (the joined test
         // gets no up-front assertion credit).

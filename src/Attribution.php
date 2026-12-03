@@ -166,6 +166,7 @@ final class Attribution
         self::suspended();
         while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
             Coroutine::sleep(0.01);
+            Signals::applyInterrupt();
         }
         self::resumed();
     }
@@ -318,8 +319,14 @@ final class Attribution
     {
         if ($seconds > 0) {
             self::suspended();
-            Coroutine::sleep($seconds);
-            self::resumed();
+
+            // The sleep throws when the coroutine is aborted (see Signals): the cleanup code that
+            // runs next is observed like any other resume.
+            try {
+                Coroutine::sleep($seconds);
+            } finally {
+                self::resumed();
+            }
         }
 
         return 0;
@@ -333,8 +340,12 @@ final class Attribution
     {
         if ($microseconds > 0) {
             self::suspended();
-            Coroutine::sleep(max(0.001, $microseconds / 1_000_000));
-            self::resumed();
+
+            try {
+                Coroutine::sleep(max(0.001, $microseconds / 1_000_000));
+            } finally {
+                self::resumed();
+            }
         }
     }
 

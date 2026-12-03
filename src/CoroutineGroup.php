@@ -229,6 +229,9 @@ final class CoroutineGroup
      * ever gives up), but gating the throw on "a deadline was actually given" rather than on that
      * one boundary value is the more honest invariant to depend on -- run() itself should never be
      * capable of throwing a timeout-shaped Exception, on principle, whatever `wait()` happens to do.
+     *
+     * An abort of the calling coroutine (Swoole 6.1+, `Coroutine::cancel()` with an exception) is
+     * passed on to the callables before it leaves this method; see the catch block below.
      */
     private static function runViaNestedCoroutines(?float $timeoutSeconds, callable ...$callables): void
     {
@@ -239,8 +242,10 @@ final class CoroutineGroup
         // directly: as of Swoole 6.3 a new coroutine no longer inherits it (see Counit::create()).
         $errorReporting = error_reporting();
 
+        $cids = [];
+
         foreach ($callables as $callable) {
-            Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
+            $cids[] = Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
                 try {
                     $callable();
@@ -254,7 +259,31 @@ final class CoroutineGroup
             });
         }
 
-        $finished = $waitGroup->wait($timeoutSeconds ?? -1.0);
+        try {
+            $finished = $waitGroup->wait($timeoutSeconds ?? -1.0);
+        } catch (Coroutine\CanceledException $e) {
+            // The calling coroutine is being aborted -- by counit, when a time limit PHPUnit
+            // enforces is exceeded while this test is joined (see Signals). The callables are
+            // part of that test: they are aborted too, and waited for, as their wrappers above
+            // catch the exception. Coroutines they started themselves are not reached.
+            // The wait group cannot be waited on a second time: before Swoole 6.3 an aborted
+            // wait() leaves it marked as waiting ("WaitGroup misuse: reused before previous
+            // wait has returned"), so the coroutines themselves are joined.
+            foreach ($cids as $cid) {
+                if (is_int($cid) && Coroutine::exists($cid)) {
+                    Coroutine::cancel($cid, true); // @phpstan-ignore arguments.count
+                }
+            }
+
+            // Those that did not end in the cancel() call itself (their cleanup yielded).
+            $running = array_values(array_filter($cids, static fn (mixed $cid): bool => is_int($cid) && Coroutine::exists($cid)));
+
+            if ($running !== []) {
+                Coroutine::join($running);
+            }
+
+            throw $e;
+        }
 
         if ($thrown !== null) {
             throw $thrown;
