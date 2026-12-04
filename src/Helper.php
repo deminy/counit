@@ -15,6 +15,8 @@ class Helper
 
     protected static int $counter = 0;
 
+    private static ?bool $framesHidden = null;
+
     /**
      * Reasons a notice() was already issued for, so each is announced once per process.
      *
@@ -340,6 +342,47 @@ class Helper
         return self::newPhpunitObject(\PHPUnit\Metadata\Api\HookMethods::class, static fn (): \PHPUnit\Event\Emitter => \PHPUnit\Event\Facade::emitter())
             ->hookMethods($className)
         ;
+    }
+
+    /**
+     * Adds counit's source directory to the directories PHPUnit treats as its own code, through
+     * the public hook PHPUnit has for that (PHPUnit\Util\ExcludeList::addDirectory(), which a
+     * test-support library is meant to call): the stack trace of a failure, an error or an issue
+     * then lists the frames of the test only, as under plain PHPUnit, where it used to carry up
+     * to six frames of the coroutine wrapper (four in blocking mode).
+     *
+     * The list is one for all of PHPUnit, so this has two more effects, both the ones PHPUnit's
+     * own files have: a diagnostic that counit's own code raises while it is suppressed (the @
+     * operator, error_reporting(0)) is no longer recorded as a suppressed issue (visible only
+     * with ignoreSuppressionOf...="true"), and the trigger of a deprecation names counit's
+     * frames "PHPUnit" instead of "third-party code" (--debug, the Open Test Reporting log).
+     * The self/direct/indirect classification does not change: PHPUnit puts both names in one
+     * group. The files are also left out of the list a process-isolation child requires up
+     * front; the child loads them through the autoloader.
+     *
+     * Called from CounitExtension::bootstrap() and, once per process, from where each approach
+     * enters counit (TestCase::invokeTestMethod(), Counit::create()): the child process of a
+     * process-isolated test does not bootstrap the extension, and neither does a run that has
+     * not registered it. Only the bootstrap call announces a failure: in the child process a
+     * notice would be output of the test and turn it into an error, and the main process has
+     * announced it by then. The directory is the absolute path of this one, not a pattern.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function hideFramesFromStackTraces(bool $announce = false): void
+    {
+        if (self::$framesHidden === null) {
+            try {
+                \PHPUnit\Util\ExcludeList::addDirectory(__DIR__);
+                self::$framesHidden = true;
+            } catch (\Throwable) {
+                self::$framesHidden = false;
+            }
+        }
+
+        if ($announce && !self::$framesHidden) {
+            self::notice('stack-trace-frames', 'could not hide counit\'s own frames from stack traces (PHPUnit\'s internals have changed); the listings show them.');
+        }
     }
 
     /**

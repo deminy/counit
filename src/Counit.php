@@ -164,6 +164,10 @@ class Counit
      */
     public static function create(callable $callable, int $count = 0, ?callable $onJoin = null): int
     {
+        // Also here, not only in CounitExtension::bootstrap(): the child process of a
+        // process-isolated test does not bootstrap the extension.
+        Helper::hideFramesFromStackTraces();
+
         if (Helper::isCoroutineFriendly()) {
             // The first coroutine of the run is the point where an unregistered CounitExtension
             // starts costing correctness; warn once. See CounitExtension::warnIfUnregistered().

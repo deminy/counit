@@ -2119,6 +2119,18 @@ jobs:
             if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
             grep -qE 'Tests: 5, Assertions: 8, Errors: 1, Failures: 2\.|5 tests, 8 assertions, 1 error, 2 failures' /tmp/late-fail.log
           done
+          # counit's own frames are left out of stack traces, as PHPUnit's are: a listing shows
+          # the test's frames only, whether the verdict was reached before the first yield, after
+          # it or in the child process of a process-isolated test (which does not bootstrap
+          # the extension), in both approaches and in blocking mode.
+          for target in LateFailureTest LateFailureManualTest StackTraceFramesTest; do
+            ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/late-fail.log 2> /tmp/late-fail.err || true
+            if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
+            grep -qE "tests/regression/${target}\.php:[0-9]+\$" /tmp/late-fail.log
+            if grep -qE '/src/[A-Za-z]+\.php:[0-9]+$' /tmp/late-fail.log; then exit 1; fi
+          done
+          grep -qF 'Tests: 4, Assertions: 3, Errors: 1, Failures: 3.' /tmp/late-fail.log
+          test "$(grep -cE 'tests/regression/StackTraceFramesTest\.php:[0-9]+$' /tmp/late-fail.log)" -eq 4
           # The JUnit report carries the verdicts: real <failure>/<error> elements with matching
           # testsuite aggregates, identical with and without Swoole.
           rc=0

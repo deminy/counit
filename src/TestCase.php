@@ -239,6 +239,10 @@ class TestCase extends BaseTestCase
         // do not.
         self::$currentTestBodyInvoked = true;
 
+        // Also here, not only in CounitExtension::bootstrap(): the child process of a
+        // process-isolated test does not bootstrap the extension, and runs the body blocking.
+        Helper::hideFramesFromStackTraces();
+
         if (Helper::isCoroutineFriendly()) {
             // Deliberately lazy: runBare() (final) captured the per-class hook *collection
             // objects* before the test started, so mutating a collection here still affects the

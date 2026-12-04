@@ -122,6 +122,11 @@ final class CounitExtension implements Extension
     {
         self::$bootstrapped = true;
 
+        // counit's own frames are no more part of a test's stack trace than PHPUnit's are: the
+        // failure and error listings then show the same frames with and without Swoole, where
+        // a verdict reached after a yield used to carry the frames of the coroutine wrapper.
+        Helper::hideFramesFromStackTraces(true);
+
         // This is the same Configuration instance TestRunner reads its time-limit settings from
         // (and TestBuilder its backup defaults), handed over through the sanctioned extension
         // seam -- no reflection into PHPUnit's @internal configuration Registry needed.
