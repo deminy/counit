@@ -206,7 +206,9 @@ _PHPUnit_ does after the test method returns happens at the callback's first yie
   `Swoole\ExitException`, the remaining tests run, and the run exits with code 2. An `exit()` in a class-level
   hook, a data provider or a bootstrap script is not handled either. Swoole 6.3.0 on PHP 8.5 aborts a process
   that ends while a coroutine waits in a curl request, so with Swoole 6.3 or newer _counit_ first cancels its
-  coroutines that wait in one.
+  coroutines that wait in one. Swoole 5.0, 5.1 and 6.0 built without `--enable-swoole-curl` (the default of a
+  PECL build) crash instead, with exit code 134, when the process ends while a test waits in a curl request;
+  _counit_ does not prevent that. Swoole 4.8 and 6.1 or newer end with the status given.
 * **`SIGINT` (Ctrl+C).** _PHPUnit_ 8/9 install no signal handler: the process is killed at once, without a
   summary, with and without _counit_.
 * **Invocations that run no tests** (`--version`, `--help`, unknown options, a missing configuration) print what
