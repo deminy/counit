@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Deminy\Counit;
 
 use PHPUnit\Event\Code\NoTestCaseObjectOnCallStackException;
+use PHPUnit\Event\Code\Test;
 use PHPUnit\Framework\TestCase as PHPUnitTestCase;
 use PHPUnit\Metadata\Parser\Registry as MetadataRegistry;
 use PHPUnit\Runner\ErrorHandler;
@@ -94,6 +95,13 @@ final class Diagnostics
      */
     private static array $mode = [];
 
+    /**
+     * Coroutine ID => the test whose body the coroutine runs.
+     *
+     * @var array<int, Test>
+     */
+    private static array $test = [];
+
     /** The coroutine that pushed counit's handler, while it is on the shared stack. */
     private static ?int $pushedBy = null;
 
@@ -129,6 +137,7 @@ final class Diagnostics
         }
 
         self::$mode[$cid] = self::withoutErrorHandler($caller) ? self::PASS_THROUGH : self::CONVERT;
+        self::$test[$cid] = $caller->valueObjectForEvents();
     }
 
     public static function coroutineFinished(): void
@@ -137,7 +146,7 @@ final class Diagnostics
             return;
         }
 
-        unset(self::$mode[self::cid()]);
+        unset(self::$mode[self::cid()], self::$test[self::cid()]);
     }
 
     /**
@@ -219,6 +228,11 @@ final class Diagnostics
         );
     }
 
+    public static function testOfCurrentCoroutine(): ?Test
+    {
+        return self::$test[self::cid()] ?? null;
+    }
+
     public static function convertsCurrentCoroutine(): bool
     {
         return (self::$mode[self::cid()] ?? self::OFF) === self::CONVERT;
@@ -244,11 +258,18 @@ final class Diagnostics
                     return false;
                 }
 
+                // The progress marker belongs to the test that triggered the diagnostic, not to
+                // the one PHPUnit happens to be running; see LateProgress.
+                $test     = Diagnostics::testOfCurrentCoroutine();
+                $setAside = LateProgress::setAside($test);
+
                 try {
                     ErrorHandler::instance()($errorNumber, $errorString, $errorFile, $errorLine);
                 } catch (NoTestCaseObjectOnCallStackException) {
                     // Nothing on the call stack to attribute the issue to; same fallback.
                     return false;
+                } finally {
+                    LateProgress::attribute($test, $setAside);
                 }
 
                 // PHPUnit's handler returns false and relies on the error reporting level it

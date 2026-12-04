@@ -190,6 +190,10 @@ final class MockExpectations
 
         self::$property->setValue($holder, $entries);
 
+        // The marker of a notice or a risky verdict the verification raises is the test's own.
+        $valueObject = $test->valueObjectForEvents();
+        $setAside    = LateProgress::setAside($valueObject);
+
         try {
             if (self::$registryProperty === null) {
                 self::$verification->invoke($test);
@@ -197,6 +201,8 @@ final class MockExpectations
                 self::$verification->invoke($holder, $test, EventFacade::emitter());
             }
         } finally {
+            LateProgress::attribute($valueObject, $setAside);
+
             // As PHPUnit does once a test's mocks are verified.
             self::$property->setValue($holder, []);
         }

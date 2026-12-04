@@ -326,6 +326,16 @@ final class Attribution
         self::$harvested[$testId] = Assert::getCount();
     }
 
+    /**
+     * Whether PHPUnit is running this test right now: between its Test\PreparationStarted and
+     * Test\Finished events. True for a joined test for as long as its body runs; false for any
+     * other test once its body has yielded for the first time.
+     */
+    public static function isReportingTest(string $testId): bool
+    {
+        return self::$mainOwner === $testId;
+    }
+
     /** The static counter was reset outside a test boundary: previous marks no longer compare. */
     public static function counterReset(): void
     {

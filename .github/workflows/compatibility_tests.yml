@@ -1090,6 +1090,8 @@ jobs:
           test "$(grep -cE 'was expected to be invoked once but was never invoked|was expected to be called 1 time, actually called 0 times' /tmp/mock-late.log)" -eq 2
           grep -qE 'was not expected to be called, actually called 1 time|was not expected to be called\.' /tmp/mock-late.log
           if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          # The notice's progress marker is the test's own (trailing the progress line there).
+          test "$(grep -aF '7 / 7 (100%)' /tmp/mock-late.log | sed -e 's|7 / 7 (100%)||' -e 's/[. ]//g')" = 'FFFNF'
           rc=0
           ./counit -c phpunit.xml.dist tests/regression/MockLateExpectationManualTest.php > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
           cat /tmp/mock-late.log /tmp/mock-late.err
@@ -1180,6 +1182,19 @@ jobs:
           done
           # The late diagnostics appear in the listings with their real messages, the baseline
           # captures them, and the --fail-on-* exit codes are exact in both modes.
+          # Each test's progress marker says what it triggered, also after its first yield (there
+          # the marker trails the progress line): with the dots and the counter taken out, the
+          # progress line is the same with and without Swoole. See LateProgress.
+          ./counit -c phpunit.xml.dist tests/regression/PostYieldDiagnosticsTest.php > /tmp/diag.log 2> /tmp/diag.err || true
+          if grep -qF 'counit notice:' /tmp/diag.err; then exit 1; fi
+          test "$(grep -aF '6 / 6 (100%)' /tmp/diag.log | sed -e 's|6 / 6 (100%)||' -e 's/[. ]//g')" = 'DDWNW'
+          # A joined test is still PHPUnit's running test when it triggers a diagnostic after a
+          # yield: its marker stays in its place in the progress line, as in blocking mode.
+          ./counit -c phpunit.xml.dist tests/regression/PostYieldDiagnosticsJoinedTest.php > /tmp/diag.log 2> /tmp/diag.err || true
+          if grep -qF 'counit notice:' /tmp/diag.err; then exit 1; fi
+          grep -qF 'Tests: 2, Assertions: 2, Warnings: 1, Deprecations: 1.' /tmp/diag.log
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then joinedMarkers='D.W'; else joinedMarkers='DW'; fi
+          test "$(grep -aF '2 / 2 (100%)' /tmp/diag.log | sed -e 's|2 / 2 (100%)||' -e 's/ //g')" = "$joinedMarkers"
           ./counit -c phpunit.xml.dist --display-deprecations --display-warnings --display-notices tests/regression/PostYieldDiagnosticsTest.php > /tmp/diag-list.log 2> /dev/null
           grep -qF 'late user deprecation' /tmp/diag-list.log
           grep -qF 'late user warning' /tmp/diag-list.log
