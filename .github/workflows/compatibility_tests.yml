@@ -868,6 +868,19 @@ jobs:
           test "$rc" -eq 2
           grep -qF 'Tests: 2, Assertions: 0, Errors: 2.' /tmp/diag.log
           if grep -qF 'already been reported as passed' /tmp/diag.err; then exit 1; fi
+          # A coroutine the test started itself (go()) that sleeps through Counit::sleep() is
+          # not the coroutine PHPUnit runs on: taken for it, it put counit's handler on the
+          # stack while PHPUnit was running and took a handler away during the end-of-run
+          # drain, after which a notice triggered after a yield passed silently (exit 0).
+          for target in RawCoroutineSleepTest RawCoroutineSleepManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/diag.log 2> /tmp/diag.err || rc=$?
+            cat /tmp/diag.log /tmp/diag.err
+            test "$rc" -eq 2
+            grep -qF 'Tests: 2, Assertions: 1, Errors: 1.' /tmp/diag.log
+            grep -qF 'notice after the raw coroutine resumed' /tmp/diag.log
+            if grep -qF 'already been reported as passed' /tmp/diag.err; then exit 1; fi
+          done
 
       - name: Test Useless-Test Detection
         # The "did not perform any assertions" risky check (and its mirror, the

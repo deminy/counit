@@ -71,9 +71,18 @@ final class Diagnostics
      */
     private static $delegate;
 
+    /**
+     * The coroutine PHPUnit runs on: the one the extension is started on. Only its yields put
+     * counit's handler on the stack; see suspended().
+     *
+     * @var int
+     */
+    private static $runner = -1;
+
     public static function initialize(): void
     {
         self::$enabled = true;
+        self::$runner  = self::cid();
     }
 
     public static function coroutineStarted(): void
@@ -125,10 +134,14 @@ final class Diagnostics
         }
 
         $cid = self::cid();
-        if ($cid <= 0 || isset(self::$mine[$cid])) {
-            // A test coroutine yielding inside the main coroutine's own suspension: counit's
-            // handler is already on the stack, and it must stay there until the main coroutine
-            // resumes.
+        if ($cid <= 0 || $cid !== self::$runner) {
+            // Another coroutine yielding. A test coroutine does so inside the main coroutine's
+            // own suspension: counit's handler is already on the stack, and it must stay there
+            // until the main coroutine resumes. A coroutine a test started itself (go()) may
+            // do so while the main coroutine runs, where a push would put counit's handler on
+            // top of the one PHPUnit registered for the running test (PHPUnit then pops
+            // counit's in place of its own) and the matching pop would take a handler away in
+            // the middle of a later suspension.
             return;
         }
 
