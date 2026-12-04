@@ -57,17 +57,23 @@ blocking) is the central design constraint of the codebase: every change must be
   `master`, `suspendCoroutineHooks()`/`resumeCoroutineHooks()` use it to switch every hook off while PHPUnit waits
   for a child process: PHPUnit 13.5 polls for the child's end with `usleep()`, which the mask leaves hooked. Also on
   `master`, `endProcess()` is the one way to end the process from inside the scheduler (a second `SIGINT`, an exit
-  PHPUnit asks for): it records the status, leaves the scheduler through `Swoole\Event::exit()`, and the `counit`
+  PHPUnit asks for, an `exit()` in a test): it records the status, leaves the scheduler through `Swoole\Event::exit()`, and the `counit`
   script exits with that status outside it. Coroutines are not resumed after that; `parkIfEnding()`, at the top of
   the `catch`/`finally` blocks of counit's coroutine wrappers (`Counit`, `CoroutineGroup`), suspends one that wakes
   up anyway. Swoole 6.3.0 on PHP 8.5 aborts a process (exit code 134) that ends while a coroutine waits in a curl
   request, so with Swoole 6.3+ `endProcess()` first cancels counit's coroutines that wait in one.
+  Also on `master`, `hideFramesFromStackTraces()` puts `src/` on PHPUnit's `Util\ExcludeList` (a public method), so
+  no stack trace shows counit's frames. Besides the extension's bootstrap it is called where each approach enters
+  counit: the child of a process-isolated test does not bootstrap the extension.
 - **`src/Counit.php`** — the coroutine primitive. `create(callable, int $count = 0)` runs the callback in a new
   coroutine when coroutine-friendly, otherwise calls it directly; `$count` credits assertions up front to suppress
   "did not perform any assertions" (credits are reconciled at the end of the run). A Throwable thrown before the
   coroutine first yields is rethrown synchronously; one thrown after is deferred (Swoole would otherwise kill the
   process). `createAndJoin()` waits for the coroutine to finish — the "join" used throughout. `sleep()` uses
-  `Swoole\Coroutine::sleep()` when possible.
+  `Swoole\Coroutine::sleep()` when possible. On `master`, an `exit()` in a test body, a coroutine it starts or a
+  `Counit::defer()` cleanup ends the run as under PHPUnit: `honorTestExit()` registers PHPUnit's "Premature end"
+  message for the test (found through the coroutine's ancestors) and calls `Helper::endProcess()`. In `setUp()` or
+  an after-test hook the test still errors with `Swoole\ExitException`.
 - **`src/CounitExtension.php`** — the PHPUnit extension. At the end of the run it drains all coroutines, reports the
   verdicts that only became known after a yield, and corrects the reported assertion total
   (`reported − credits + post-drain residue`) so the summary matches a blocking run exactly.
