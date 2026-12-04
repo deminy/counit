@@ -26,6 +26,13 @@ class Helper
     private static $noticesIssued = [];
 
     /**
+     * Whether counit's frames were taken out of PHPUnit's stack traces; null before the attempt.
+     *
+     * @var bool|null
+     */
+    private static $framesHidden;
+
+    /**
      * Check to see if running unit tests using counit, with the Swoole extension enabled.
      */
     public static function isCoroutineFriendly(): bool
@@ -167,6 +174,46 @@ class Helper
             self::initPrefix();
         }
         return self::$prefix . (++self::$counter);
+    }
+
+    /**
+     * Keeps counit's own frames out of the stack traces PHPUnit prints, as PHPUnit keeps its
+     * own out: without this every failure lists the lines of src/TestCase.php and
+     * src/Counit.php it passed through. PHPUnit 9.5 and newer have a public method for it
+     * (ExcludeList::addDirectory()); older releases a public static map of class names, each
+     * with the number of directory levels above its file to exclude
+     * (Blacklist::$blacklistedClassNames), which must be extended before PHPUnit first filters
+     * a trace. Hence the calls from where a run enters counit: the extension's constructor,
+     * TestCase::runBare() and Counit::create(). Where neither exists the listings show the
+     * frames, as before; only the call from the extension says so, once.
+     *
+     * Side effect, as for PHPUnit's own files: the files of src/ are also left out of the list
+     * a process-isolation child requires up front; the child loads them through the autoloader.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function hideFramesFromStackTraces(bool $announce = false): void
+    {
+        if (self::$framesHidden === null) {
+            self::$framesHidden = false;
+
+            try {
+                // The class and the method exist on the PHPUnit release PHPStan reads only.
+                if (method_exists(\PHPUnit\Util\ExcludeList::class, 'addDirectory')) { // @phpstan-ignore function.alreadyNarrowedType
+                    \PHPUnit\Util\ExcludeList::addDirectory(__DIR__);
+                    self::$framesHidden = true;
+                } elseif (property_exists(\PHPUnit\Util\Blacklist::class, 'blacklistedClassNames')) {
+                    \PHPUnit\Util\Blacklist::$blacklistedClassNames[self::class] = 1;
+                    self::$framesHidden                                          = true;
+                }
+            } catch (\Throwable $e) {
+                // Announced below.
+            }
+        }
+
+        if ($announce && !self::$framesHidden) {
+            self::notice('stack-trace-frames', 'could not hide counit\'s own frames from stack traces (PHPUnit\'s internals have changed); the listings show them.');
+        }
     }
 
     /**

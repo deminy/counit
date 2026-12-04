@@ -194,6 +194,8 @@ class Counit
      */
     public static function create(callable $callable, int $count = 0): int
     {
+        Helper::hideFramesFromStackTraces();
+
         if (Helper::isCoroutineFriendly()) {
             // The first coroutine of the run is the point where an unregistered CounitExtension
             // starts costing correctness; warn once. See CounitExtension::warnIfUnregistered().

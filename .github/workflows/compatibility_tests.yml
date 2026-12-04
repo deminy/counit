@@ -213,6 +213,9 @@ jobs:
             ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/late-fail.log 2> /tmp/late-fail.err || rc=$?
             cat /tmp/late-fail.log /tmp/late-fail.err
             if grep -qF 'already been reported as passed' /tmp/late-fail.err; then exit 1; fi
+            # counit's own frames are left out of the stack traces, as PHPUnit leaves its own out
+            # (see Helper::hideFramesFromStackTraces()): a listing shows the test's lines only.
+            if grep -qE '/src/[A-Za-z]+\.php:[0-9]+' /tmp/late-fail.log; then exit 1; fi
             case "$target" in
               LateFailureTest)       test "$rc" -eq 2
                                      grep -qF 'Tests: 5, Assertions: 8, Errors: 1, Failures: 2.' /tmp/late-fail.log

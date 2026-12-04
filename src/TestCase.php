@@ -51,6 +51,8 @@ class TestCase extends BaseTestCase
      */
     public function runBare(): void
     {
+        Helper::hideFramesFromStackTraces();
+
         if (Helper::isCoroutineFriendly()) {
             // A test something @depends on cannot be allowed to merely start here: PHPUnit
             // records its return value and verdict when runBare() returns -- under counit, the

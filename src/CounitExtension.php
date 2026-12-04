@@ -97,6 +97,8 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
     {
         self::$registered = true;
 
+        Helper::hideFramesFromStackTraces(true);
+
         // Segment accounting (see Attribution) relies on cooperative scheduling: a coroutine only
         // ever switches at a yield. Swoole's preemptive scheduler breaks that premise, so
         // attribution stays off under it and the JUnit per-testcase correction falls back to the
