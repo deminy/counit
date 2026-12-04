@@ -1155,6 +1155,44 @@ jobs:
             if grep -qF 'Fatal error' /tmp/nt.log; then exit 1; fi
           fi
 
+      - name: Test Exit Calls In A Test
+        # A test that calls exit() ends a plain PHPUnit 8/9 run at once and silently: no summary,
+        # and the exit code is the status given (0 for a message, which is printed). Swoole turns
+        # exit() inside a coroutine into an exception, which PHPUnit used to report as that test's
+        # error: the run went on, printed a summary and exited with 2. counit now ends the process
+        # for it (see Counit::honorTestExit()): the exit code is plain PHPUnit's, whether the
+        # exit() comes before the test's first yield or after it, with a status or a message, in
+        # both approaches, in a test counit waits for ("joined") or in a coroutine the test's
+        # coroutine starts ("nested"). (After a yield the tests that started meanwhile have
+        # printed their progress markers.)
+        run: |
+          for file in TestExitTest TestExitManualTest; do
+            for where in body late joined nested; do
+              if [ "$where" != body ] && [ "$where" != late ] && [ "$file" = TestExitTest ]; then continue; fi
+              for with in 3 0 message; do
+                export COUNIT_TEST_EXIT_IN=$where COUNIT_TEST_EXIT_WITH=$with
+                plain=0
+                ./vendor/bin/phpunit -c phpunit.xml.dist tests/regression/$file.php > /tmp/exit-plain.log 2> /tmp/exit-plain.err || plain=$?
+                rc=0
+                ./counit -c phpunit.xml.dist tests/regression/$file.php > /tmp/exit.log 2> /tmp/exit.err || rc=$?
+                cat /tmp/exit.log /tmp/exit.err
+                echo "$file, $where, $with: exit code $rc (plain PHPUnit: $plain)"
+                test "$rc" -eq "$plain"
+                if [ "$with" = message ]; then
+                  test "$plain" -eq 0
+                  grep -qF 'a message instead of a status' /tmp/exit-plain.log
+                  grep -qF 'a message instead of a status' /tmp/exit.log
+                else
+                  test "$plain" -eq "$with"
+                fi
+                if grep -qE '^(OK|Tests: )' /tmp/exit.log /tmp/exit-plain.log; then exit 1; fi
+                if grep -qF -e 'ExitException' -e 'counit notice:' /tmp/exit.log /tmp/exit.err; then exit 1; fi
+                if grep -qiE 'deadlock|WARNING|Fatal error' /tmp/exit.log /tmp/exit.err; then exit 1; fi
+              done
+            done
+          done
+          unset COUNIT_TEST_EXIT_IN COUNIT_TEST_EXIT_WITH
+
       - name: Test Result Cache And Duration Corrections
         # The result cache's defects are exact under Swoole since the deferred-verdict replays
         # (they notify the cache's listener adapter, which persists only after counit's hook),

@@ -26,6 +26,20 @@ class Helper
     private static $noticesIssued = [];
 
     /**
+     * The status the process is to end with, once endProcess() was called.
+     *
+     * @var int|null
+     */
+    private static $exitStatus;
+
+    /**
+     * Whether abortCurlWaits() has run: it runs once.
+     *
+     * @var bool
+     */
+    private static $curlWaitsAborted = false;
+
+    /**
      * Whether counit's frames were taken out of PHPUnit's stack traces; null before the attempt.
      *
      * @var bool|null
@@ -177,6 +191,105 @@ class Helper
     }
 
     /**
+     * @return string[]
+     */
+    public static function getNewKeys(int $count): array
+    {
+        if ($count < 1) {
+            return [];
+        }
+
+        $keys = [];
+        for ($i = 0; $i < $count; $i++) {
+            $keys[] = self::getNewKey();
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Ends the process from inside the coroutine scheduler, where Swoole turns exit() into an
+     * exception: the status is recorded, the scheduler is left through Swoole\Event::exit(), and
+     * the counit script exits with that status outside it (see pendingExitStatus()). Without the
+     * scheduler it is a plain exit().
+     *
+     * The coroutines that are suspended at that moment are not resumed, so their finally blocks
+     * do not run -- as with a plain exit(). One that wakes up anyway is suspended again by
+     * parkIfEnding(), which counit's coroutine wrappers call at the top of their catch and
+     * finally blocks.
+     *
+     * Swoole 6.3.0 on PHP 8.5 aborts a process (exit code 134) that ends while a coroutine waits
+     * in a curl request, so with Swoole 6.3 or newer counit's coroutines that wait in one are
+     * cancelled first.
+     *
+     * @param mixed $status what exit() was given: an exit status, or a message to print
+     * @return never
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function endProcess($status = 0): void
+    {
+        if (!self::isCoroutineFriendly()) {
+            exit(is_int($status) || is_string($status) ? $status : 0);
+        }
+
+        // exit() with a string prints it and ends the process with status 0.
+        if (self::$exitStatus === null) {
+            if (is_string($status)) {
+                echo $status;
+            }
+            self::$exitStatus = is_int($status) ? $status : 0;
+        }
+
+        // What the calling coroutine has buffered is printed, as exit() prints it -- written to
+        // STDOUT directly, since a test's coroutine buffers into counit's capture, which hands
+        // its content to a caller that is never resumed.
+        $buffered = '';
+        while (ob_get_level() > 0 && ($content = @ob_get_clean()) !== false) {
+            $buffered = $content . $buffered;
+        }
+        fwrite(STDOUT, $buffered);
+
+        self::abortCurlWaits();
+
+        // The coroutines that stay suspended are no deadlock to report, and the channels they
+        // wait on no misuse to warn about. Event::exit() is deferred into the event loop, as it
+        // only stops a loop that runs: the scheduler starts its loop when the coroutine PHPUnit
+        // runs on yields for the first time, which can be this very yield.
+        Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
+        \Swoole\Event::defer(static function (): void {
+            \Swoole\Event::exit();
+        });
+
+        while (true) {
+            Coroutine::yield();
+        }
+    }
+
+    /**
+     * Suspends the calling coroutine for good when the process is ending; see endProcess().
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function parkIfEnding(): void
+    {
+        while (self::$exitStatus !== null && self::isCoroutineFriendly()) {
+            Coroutine::yield();
+        }
+    }
+
+    /**
+     * The status endProcess() recorded, for the counit script to exit with; null when the run
+     * was not ended that way.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function pendingExitStatus(): ?int
+    {
+        return self::$exitStatus;
+    }
+
+    /**
      * Keeps counit's own frames out of the stack traces PHPUnit prints, as PHPUnit keeps its
      * own out: without this every failure lists the lines of src/TestCase.php and
      * src/Counit.php it passed through. PHPUnit 9.5 and newer have a public method for it
@@ -216,28 +329,55 @@ class Helper
         }
     }
 
-    /**
-     * @return string[]
-     */
-    public static function getNewKeys(int $count): array
-    {
-        if ($count < 1) {
-            return [];
-        }
-
-        $keys = [];
-        for ($i = 0; $i < $count; $i++) {
-            $keys[] = self::getNewKey();
-        }
-
-        return $keys;
-    }
-
     protected static function initPrefix(string $prefix = ''): void
     {
         if (empty($prefix)) {
             $prefix = uniqid('test-key-') . '-' . getmypid() . '-';
         }
         self::$prefix = $prefix;
+    }
+
+    /**
+     * Cancels counit's coroutines that wait in a curl request; see endProcess().
+     */
+    private static function abortCurlWaits(): void
+    {
+        if (self::$curlWaitsAborted || version_compare((string) phpversion('swoole'), '6.3.0', '<')) {
+            return;
+        }
+        self::$curlWaitsAborted = true;
+
+        $current = Coroutine::getCid();
+        for ($pass = 0; $pass < 16; $pass++) {
+            $aborted = false;
+            // Cancelling resumes the coroutine at once, which can end it and others: the list
+            // is copied first and every entry is checked again.
+            $cids = Coroutine::list();
+            foreach ($cids instanceof \Traversable ? iterator_to_array($cids, false) : [] as $cid) {
+                if (!is_int($cid) || $cid === $current || !Coroutine::exists($cid)) {
+                    continue;
+                }
+                $trace = Coroutine::getBackTrace($cid, DEBUG_BACKTRACE_IGNORE_ARGS);
+                $frame = is_array($trace) ? ($trace[0] ?? null) : null;
+                if (!is_array($trace)
+                    || !is_array($frame)
+                    || isset($frame['class'])
+                    || !is_string($frame['function'] ?? null)
+                    || strpos($frame['function'], 'curl_') !== 0
+                    || array_intersect([Counit::class, CoroutineGroup::class], array_column($trace, 'class')) === []) {
+                    continue;
+                }
+
+                try {
+                    // The second parameter exists as of Swoole 6.1.
+                    $aborted = Coroutine::cancel($cid, true) || $aborted; // @phpstan-ignore arguments.count
+                } catch (\Throwable $e) {
+                    // Whatever the aborted coroutine let through must not keep the process alive.
+                }
+            }
+            if (!$aborted) {
+                break;
+            }
+        }
     }
 }

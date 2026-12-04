@@ -322,6 +322,16 @@ class Counit
                     try {
                         $callable();
                     } catch (\Throwable $e) {
+                        // The process is ending, and this coroutine was taken out of the call it
+                        // waited in for that: it is parked. See Helper::endProcess().
+                        Helper::parkIfEnding();
+
+                        // An exit() in a body nobody waits for ends the run right here; one the
+                        // caller still waits for is handed over to it. See honorTestExit().
+                        if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
+                            self::honorTestExit($e);
+                        }
+
                         $bodyThrown = $e;
                     }
 
@@ -329,7 +339,7 @@ class Counit
                     // the test at that yield, so what the body registered after it -- an
                     // exception or output expectation, a mock, a warning -- is verified here,
                     // and the outcome is the test's verdict. See LateExpectations.
-                    if ($captureOutput) {
+                    if ($captureOutput && !($bodyThrown instanceof \Swoole\ExitException)) {
                         $bodyThrown = LateExpectations::bodyFinished($caller, $bodyThrown, $obHandle, $alreadyReturned && !$joining); // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
                     }
 
@@ -381,6 +391,8 @@ class Counit
                         $caught = $e;
                     }
                 } finally {
+                    Helper::parkIfEnding();
+
                     if ($obHandle !== null) {
                         [$capturedOutput, $outputLevelDelta] = OutputCapture::stop($obHandle);
 
@@ -427,6 +439,8 @@ class Counit
                 // before the Throwable reaches PHPUnit's handling.
                 echo $capturedOutput;
                 $capturedOutput = '';
+
+                self::honorTestExit($caught);
 
                 throw $caught;
             }
@@ -535,6 +549,8 @@ class Counit
 
                 // Set by reference from inside the coroutine, which PHPStan cannot see.
                 if ($thrown !== null) { // @phpstan-ignore notIdentical.alwaysFalse
+                    self::honorTestExit($thrown);
+
                     throw $thrown;
                 }
 
@@ -628,8 +644,12 @@ class Counit
             try {
                 $result = $callable();
             } catch (\Throwable $e) {
+                Helper::parkIfEnding();
+
                 $thrown = $e;
             } finally {
+                Helper::parkIfEnding();
+
                 if ($obHandle !== null) {
                     [$capturedOutput, $outputLevelDelta] = OutputCapture::stop($obHandle);
                 }
@@ -659,6 +679,8 @@ class Counit
         OutputCapture::replayLevelMismatch($outputLevelDelta);
 
         if ($thrown !== null) {
+            self::honorTestExit($thrown);
+
             throw $thrown;
         }
 
@@ -828,6 +850,30 @@ class Counit
     public static function measuredDurations(): array
     {
         return self::$testDurations;
+    }
+
+    /**
+     * Ends the run for an exit() called in a test body, as plain PHPUnit 8/9 end it: at once,
+     * silently -- no summary, no report -- and with the status given to exit() (0 for a message,
+     * which is printed). Swoole turns an exit() inside a coroutine into a Swoole\ExitException,
+     * which PHPUnit used to report as that test's error: the run went on to its summary and
+     * exited with 2.
+     *
+     * Called with what a body threw, from the three places a body's Throwable arrives at: in the
+     * body's coroutine when nobody waits for it any more, and in the caller's -- before the first
+     * yield, and after a join. In the automatic approach the body is PHPUnit's runBare(), which
+     * rethrows the exception after tearDown() has run; plain PHPUnit runs neither tearDown() nor
+     * a finally block of the test. The tests in flight are abandoned: their finally blocks and
+     * tearDown() do not run, where under plain PHPUnit they had finished or never started.
+     *
+     * An exit() outside a test body (setUpBeforeClass(), a data provider, a bootstrap script) is
+     * not seen here.
+     */
+    private static function honorTestExit(\Throwable $thrown): void
+    {
+        if ($thrown instanceof \Swoole\ExitException) {
+            Helper::endProcess($thrown->getStatus());
+        }
     }
 
     /**
