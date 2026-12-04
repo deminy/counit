@@ -833,6 +833,44 @@ jobs:
             grep -qF 'This test did not perform any assertions' /tmp/useless.log
           fi
 
+      - name: Test Assertion-Count Risky Checks Across Unobservable Yields
+        # Segment accounting (see Attribution) charged a test that waits at a point counit cannot
+        # observe -- hooked network or database IO; a fully qualified \usleep() in the fixtures
+        # -- with whatever other tests asserted meanwhile: a test annotated
+        # @doesNotPerformAssertions was then reported at the end of the run for another test's
+        # assertion. And a manual-approach test whose only assertion sits in a setUp() that
+        # waited that way was reported for performing none. Both verdicts are false and gone;
+        # identical with and without Swoole.
+        run: |
+          for target in UselessTestForeignTest UselessTestForeignManualTest; do
+            case "$target" in
+              UselessTestForeignTest)       plain='OK (6 tests, 4 assertions)' ;;
+              UselessTestForeignManualTest) plain='OK (4 tests, 3 assertions)' ;;
+            esac
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky "tests/regression/${target}.php" > /tmp/foreign.log 2> /tmp/foreign.err || rc=$?
+            cat /tmp/foreign.log /tmp/foreign.err
+            test "$rc" -eq 0
+            grep -qF "$plain" /tmp/foreign.log
+            if grep -qF 'counit notice:' /tmp/foreign.err; then exit 1; fi
+            # The first verdict on its own: in the whole class a later test happens to make
+            # the charged test unprovable, which hides it.
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky --filter 'testAssertsBetweenUnobservableYields|testDeclaresNoneAndWaits' "tests/regression/${target}.php" > /tmp/foreign.log 2>&1 || rc=$?
+            cat /tmp/foreign.log
+            test "$rc" -eq 0
+            grep -qF 'OK (2 tests, 1 assertion)' /tmp/foreign.log
+          done
+          # The true verdict survives a test that waits unobserved elsewhere in the run.
+          rc=0
+          ./counit -c phpunit.xml.dist --fail-on-risky tests/regression/UselessTestForeignNeighborTest.php > /tmp/foreign.log 2> /tmp/foreign.err || rc=$?
+          cat /tmp/foreign.log /tmp/foreign.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/foreign.log
+          grep -qE '^1\) Deminy\\Counit\\Tests\\UselessTestForeignNeighborTest::testDeclaresNoneButAsserts$' /tmp/foreign.log
+          grep -qF 'This test is annotated with "@doesNotPerformAssertions" but performed 1 assertions' /tmp/foreign.log
+          if grep -qF 'counit notice:' /tmp/foreign.err; then exit 1; fi
+
       - name: Test Verdict-Sequencing Options
         # The --stop-on-* family makes PHPUnit decide BETWEEN tests from the verdicts it has so
         # far -- but under counit a post-yield verdict used to exist only after the whole loop

@@ -26,12 +26,15 @@ use PHPUnit\Framework\RiskyTestError;
  * its footer only after the hook returns; its progress symbol for a late verdict lands after the
  * progress line, a cosmetic artifact.
  *
- * A test is reported only when counit can PROVE its count: its coroutine must never have been
+ * A test is reported only when counit can PROVE its count: neither its coroutine nor, while
+ * PHPUnit ran the test on its own (a manual-approach setUp()), PHPUnit's own may have been
  * resumed at a point counit cannot observe (see Attribution::unattributedFor() -- hooked
  * network/DB IO, a fully-qualified \sleep(), a test class in the global namespace), because such
  * a test's own tally is an undercount by construction and reporting it would be a false
- * accusation -- counit's own CurlTest would be flagged. Everything unprovable stays silent,
- * exactly as before. Also exempted, mirroring TestResult's own strict elseif verdict chain:
+ * accusation -- counit's own CurlTest would be flagged. The mirror verdict needs the opposite
+ * proof, that an assertion is the test's own, and lacks it when another coroutine was resumed
+ * that way while the test's assertions were attributed (see Attribution::inflatableFor()).
+ * Everything unprovable stays silent. Also exempted, mirroring TestResult's own strict elseif verdict chain:
  * tests PHPUnit already flagged for either check (never report twice), tests that declared they
  * perform no assertions (those get the mirror check instead), and every non-passing test --
  * errored, failed, warned, skipped or incomplete, natively or only after its report (the
@@ -119,7 +122,11 @@ final class UselessTests
             // the body has happened by the time the coroutines drained, so the declaration is
             // final -- the same reason the credit resolves it only after create() returns.
             if ($test->doesNotPerformAssertions()) {
-                if ($count > 0) {
+                // A count above zero can stem from another test: one that was resumed at a
+                // point counit cannot observe while this one waited at such a point. Nothing
+                // tells whether that happened, only that it can have: see
+                // Attribution::inflatableFor().
+                if ($count > 0 && !Attribution::inflatableFor($key)) {
                     $testResult->addFailure($test, new RiskyTestError(sprintf(
                         '%s%d assertions',
                         self::UNEXPECTED_MESSAGE_PREFIX,

@@ -415,7 +415,7 @@ class Counit
             // the assertion counter for whichever test it is running. Remember whether the body
             // already ran to completion -- TestCase::runBare() reads this to skip the automatic
             // approach's credit for a never-yielding body, whose count is already final.
-            Attribution::resumed();
+            Attribution::resumed(true);
             self::$lastCreateFinished = $finished;
 
             if ($caught !== null) {
@@ -637,7 +637,7 @@ class Counit
         // resumes other pending coroutines in the meantime, so only this one test runs at its
         // blocking-mode pace. The Attribution brackets keep the assertion-counter segments
         // attributed correctly across the switch.
-        Attribution::resumed();
+        Attribution::resumed(true);
         Attribution::suspended();
         $done->pop();
         Attribution::resumed();
