@@ -71,7 +71,12 @@ class FailSoftNoticeTest extends TestCase
         self::assertSame('', $stdout);
         self::assertSame(
             "counit notice: first reason. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.\n"
-            . "counit notice: second reason. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.\n",
+            . "counit notice: second reason. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.\n"
+            // The after-test hook takeover's notice goes the same way, once per test class.
+            . 'counit notice: could not take over the after-test hooks of Deminy\Counit\TestCase (tearDown); PHPUnit will run'
+            . ' them as soon as a test body first yields -- possibly while the body is still running. Move order-sensitive'
+            . ' per-test cleanup into tearDownCoroutine() or Counit::defer(). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence'
+            . " this notice.\n",
             $stderr
         );
     }
@@ -85,7 +90,8 @@ class FailSoftNoticeTest extends TestCase
     }
 
     /**
-     * Runs Helper::notice() in a child process, so its STDERR output can be observed.
+     * Runs Helper::notice(), and the after-test hook takeover's notice, in a child process, so
+     * the STDERR output can be observed.
      *
      * @return array{string, string} STDOUT and STDERR of the child process
      */
@@ -95,7 +101,10 @@ class FailSoftNoticeTest extends TestCase
             'require %s; '
             . '\Deminy\Counit\Helper::notice("first", "first reason."); '
             . '\Deminy\Counit\Helper::notice("first", "first reason, repeated."); '
-            . '\Deminy\Counit\Helper::notice("second", "second reason.");',
+            . '\Deminy\Counit\Helper::notice("second", "second reason."); '
+            . '$takeover = new \ReflectionMethod(\Deminy\Counit\TestCase::class, "warnAfterTestHookTakeoverFailed"); '
+            . '$takeover->invoke(null, ["tearDown"]); '
+            . '$takeover->invoke(null, ["tearDown"]);',
             var_export(dirname(__DIR__, 3) . '/vendor/autoload.php', true)
         );
 

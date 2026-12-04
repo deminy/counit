@@ -94,13 +94,6 @@ class TestCase extends BaseTestCase
     private static array $takenOverAfterHookState = [];
 
     /**
-     * Names of classes the takeover-failure notice was already issued for.
-     *
-     * @var array<class-string, true>
-     */
-    private static array $afterHookNoticeIssued = [];
-
-    /**
      * Whether the most recently prepared test reached invokeTestMethod(). Cleared at each test's
      * PreparationStarted event (see CounitExtension), set again when the body is invoked; a test
      * still false when its verdict is emitted was aborted during preparation -- setUp() or another
@@ -699,27 +692,18 @@ class TestCase extends BaseTestCase
     }
 
     /**
-     * Announces -- once per class, to STDERR (excluded from the coroutine hooks, so it cannot
-     * yield) -- that the after-test hooks could not be taken over from PHPUnit, meaning tearDown()
-     * and #[After] methods will run as soon as a test body first yields, possibly while the body
-     * is still running. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to mute the notice.
+     * Announces -- once per class, through Helper::notice() -- that the after-test hooks could not
+     * be taken over from PHPUnit, meaning tearDown() and #[After] methods will run as soon as a
+     * test body first yields, possibly while the body is still running.
      *
      * @param list<non-empty-string> $hooks
      */
     private static function warnAfterTestHookTakeoverFailed(array $hooks): void
     {
-        if (isset(self::$afterHookNoticeIssued[static::class]) || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$afterHookNoticeIssued[static::class] = true;
-
-            return;
-        }
-        self::$afterHookNoticeIssued[static::class] = true;
-
-        fwrite(STDERR, sprintf(
-            'counit notice: could not take over the after-test hooks of %s%s; PHPUnit will run them as soon as a test body first yields -- possibly while the body is still running. Move order-sensitive per-test cleanup into tearDownCoroutine() or Counit::defer(). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.%s',
+        Helper::notice('after-test-hooks:' . static::class, sprintf(
+            'could not take over the after-test hooks of %s%s; PHPUnit will run them as soon as a test body first yields -- possibly while the body is still running. Move order-sensitive per-test cleanup into tearDownCoroutine() or Counit::defer().',
             static::class,
             $hooks === [] ? '' : sprintf(' (%s)', implode(', ', $hooks)),
-            PHP_EOL
         ));
     }
 }
