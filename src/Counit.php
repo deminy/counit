@@ -203,14 +203,6 @@ class Counit
 
                 try {
                     $callable();
-
-                    // The mocks of a test that is not joined are verified once the last of its
-                    // coroutines has finished; see MockExpectations. A no-op for an
-                    // automatic-approach test, which has verified them before its after-test
-                    // hooks (see TestCase::invokeTestMethod()).
-                    if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
-                        MockExpectations::verifyDeferred($caller);
-                    }
                 } catch (\Throwable $e) {
                     $bodyThrew = true;
 
@@ -223,38 +215,20 @@ class Counit
                             // the Throwable over instead of deferring it, so it reaches PHPUnit
                             // synchronously and its native handling applies.
                             $thrown = $e;
-                        } elseif (($e instanceof SkippedTest) || ($e instanceof IncompleteTest)) {
-                            $key                        = self::uniqueDeferredKey($description, self::$deferredSkips);
-                            self::$deferredSkips[$key]  = $e;
-                            LateSkips::markDeferred($testValueObject, $key, $e);
-                            self::markAbortedAfterReport($testId);
                         } else {
-                            $registeredFailure = self::isRegisteredFailure($caller, $e);
-                            MockExpectations::countViolationAtCallTime($caller, $e);
-                            $failed            = $registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError;
-                            if (!$failed) {
-                                $e = self::transformLateError($caller, $e);
-                            }
-                            $key                          = self::uniqueDeferredKey($description, self::$deferredFailures);
-                            self::$deferredFailures[$key] = $e;
-                            LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
-                            // An error exempts the test from the "no assertions" check; a failure
-                            // only as of PHPUnit 12.5.43 / 13.4.6 (see UselessTests::markFailed()).
-                            if ($failed) {
-                                if ($testId !== null) {
-                                    UselessTests::markFailed($testId);
-                                }
-                            } else {
-                                self::markAbortedAfterReport($testId);
-                            }
+                            self::deferBodyThrowable($caller, $testValueObject, $description, $e);
                         }
                     } else {
                         $caught = $e;
                     }
                 } finally {
+                    $cleanupThrew = false;
+
                     try {
                         self::runDeferred(self::currentCoroutineId());
                     } catch (\Throwable $e) {
+                        $cleanupThrew = true;
+
                         // A failing cleanup must not mask a failing body: it is only surfaced as
                         // the test's own error when the body succeeded synchronously; after a
                         // yield it is queued under its own key, so both failures get reported.
@@ -274,6 +248,7 @@ class Counit
                                 }
                                 $key                          = self::uniqueDeferredKey($description . ' (deferred cleanup)', self::$deferredFailures);
                                 self::$deferredFailures[$key] = $e;
+                                MockExpectations::countViolationAtCallTime($caller, $e);
                                 LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
                             }
                             self::markAbortedAfterReport($testId);
@@ -285,7 +260,24 @@ class Counit
                     // A verdict PHPUnit no longer waits for never reaches the test's
                     // onNotSuccessfulTest(); see NotSuccessfulHook.
                     if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
-                        MockExpectations::coroutineFinished($caller, $bodyThrew);
+                        // The mocks of a test that is not joined are verified once the last of
+                        // its coroutines has finished; see MockExpectations. That is after the
+                        // cleanups above, which blocking mode runs inside the test method, so
+                        // before PHPUnit verifies: a cleanup can still satisfy or violate an
+                        // expectation. Not after a body or a cleanup that threw, as in blocking
+                        // mode. A no-op for an automatic-approach test, which has verified them
+                        // before its after-test hooks (see TestCase::invokeTestMethod()). A
+                        // failed verification is reported as the body's own failure.
+                        if (!$bodyThrew && !$cleanupThrew) {
+                            try {
+                                MockExpectations::verifyDeferred($caller);
+                            } catch (\Throwable $e) {
+                                $bodyThrew = true;
+                                self::deferBodyThrowable($caller, $testValueObject, $description, $e);
+                            }
+                        }
+
+                        MockExpectations::coroutineFinished($caller, $bodyThrew || $cleanupThrew);
                         NotSuccessfulHook::invoke($caller);
                     }
 
@@ -813,6 +805,44 @@ class Counit
                     self::$deferred[$cid] = $parentDeferred;
                 }
             }
+        }
+    }
+
+    /**
+     * Files what a callable that is not joined threw after its first yield -- or what the deferred
+     * mock verification that follows it threw -- for the end-of-run reports: a skip or an
+     * incomplete with LateSkips, anything else with LateFailures.
+     */
+    private static function deferBodyThrowable(mixed $caller, ?\PHPUnit\Event\Code\Test $testValueObject, string $description, \Throwable $e): void
+    {
+        $testId = $testValueObject?->id();
+
+        if (($e instanceof SkippedTest) || ($e instanceof IncompleteTest)) {
+            $key                       = self::uniqueDeferredKey($description, self::$deferredSkips);
+            self::$deferredSkips[$key] = $e;
+            LateSkips::markDeferred($testValueObject, $key, $e);
+            self::markAbortedAfterReport($testId);
+
+            return;
+        }
+
+        $registeredFailure = self::isRegisteredFailure($caller, $e);
+        $failed            = $registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError;
+        if (!$failed) {
+            $e = self::transformLateError($caller, $e);
+        }
+        $key                          = self::uniqueDeferredKey($description, self::$deferredFailures);
+        self::$deferredFailures[$key] = $e;
+        MockExpectations::countViolationAtCallTime($caller, $e);
+        LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
+        // An error exempts the test from the "no assertions" check; a failure only as of PHPUnit
+        // 12.5.43 / 13.4.6 (see UselessTests::markFailed()).
+        if ($failed) {
+            if ($testId !== null) {
+                UselessTests::markFailed($testId);
+            }
+        } else {
+            self::markAbortedAfterReport($testId);
         }
     }
 

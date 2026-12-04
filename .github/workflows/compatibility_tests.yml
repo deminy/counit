@@ -1032,6 +1032,19 @@ jobs:
           if grep -qF 'testFirstCoroutineEndsBeforeSecondSatisfiesLateMock' /tmp/mock-late.log; then exit 1; fi
           grep -qE 'was not expected to be called, actually called 1 time|was not expected to be called\.' /tmp/mock-late.log
           if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          # A Counit::defer() cleanup runs as part of the test method, so before the mocks are
+          # verified: it can still satisfy an expectation, or violate one (one assertion).
+          for fixture in MockLateCleanupTest MockLateCleanupManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist "tests/regression/${fixture}.php" > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
+            cat /tmp/mock-late.log /tmp/mock-late.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 4, Assertions: 8, Failures: 2.' /tmp/mock-late.log
+            grep -qF '::testCleanupViolatesLateExpectation' /tmp/mock-late.log
+            grep -qF '::testCleanupLeavesLateExpectationUnsatisfied' /tmp/mock-late.log
+            if grep -qF '::testCleanupSatisfies' /tmp/mock-late.log; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          done
           # The sealed-mock check (requireSealedMockObjects) is part of the same verification:
           # a mock sealed only after the first yield is not reported, one created after it is.
           if php -r 'require "vendor/autoload.php"; exit(method_exists(PHPUnit\Framework\MockObject\InvocationHandler::class, "seal") ? 0 : 1);'; then

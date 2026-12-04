@@ -350,9 +350,11 @@ class TestCase extends BaseTestCase
                     // (see LateFailures).
                     $this->invokeTestMethodWithCleanups($methodName, $testArguments);
 
-                    // PHPUnit verifies a test's mocks between its body and its after-test hooks;
-                    // so does the verification counit deferred at the first yield. Not for a
-                    // joined test, whose mocks PHPUnit verifies itself. See MockExpectations.
+                    // PHPUnit verifies a test's mocks between its test method -- which, under
+                    // counit, includes tearDownCoroutine() and the Counit::defer() cleanups -- and
+                    // its after-test hooks; so does the verification counit deferred at the first
+                    // yield. Not for a joined test, whose mocks PHPUnit verifies itself. See
+                    // MockExpectations.
                     if ($createReturned && !$useNativeAfterHooks) { // @phpstan-ignore booleanAnd.leftAlwaysFalse
                         MockExpectations::verifyDeferred($this);
                     }
