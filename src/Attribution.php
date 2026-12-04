@@ -30,6 +30,14 @@ use Swoole\Coroutine;
  * only when none of the segments it stems from was open while another coroutine ran a slice
  * counit did not see the whole of (see closeSlice() and inflatableFor()).
  *
+ * A coroutine counit did not start (go(), Swoole\Coroutine::create()) passes no observation
+ * point at all: what it asserts while the test that started it waits at an observed yield is
+ * attributed to nobody, and that test's number is an undercount too. Swoole numbers coroutines
+ * consecutively, so a coroutine counit did not start shows as a gap: the test that held the
+ * counter when it appeared is remembered as unattributed as well (see watchForeignCoroutines()).
+ * The members of a CoroutineGroup are coroutines counit starts: they claim the counter for the
+ * test that runs the group, and the wait for them is an observed yield (see memberStarted()).
+ *
  * Disabled -- with Counit::correctedAssertionCountFor() falling back to the credit/late
  * arithmetic -- when Swoole's preemptive scheduler is turned on: it switches coroutines without a
  * yield, which breaks the no-switch-between-observation-points premise.
@@ -95,6 +103,22 @@ final class Attribution
     /** The coroutine PHPUnit runs on, as seen when it last started a test (-1: not seen yet). */
     private static int $mainCid = -1;
 
+    /** The ID of the newest coroutine that existed at the last observation point. */
+    private static int $lastCid = 0;
+
+    /**
+     * @var array<int, true> the coroutines of CoroutineGroup members; see memberStarted()
+     */
+    private static array $members = [];
+
+    /**
+     * The coroutines counit's own event-loop callbacks ran in since the last observation point
+     * (see mayHaveRunBesides()): no test started them.
+     *
+     * @var list<int>
+     */
+    private static array $counitCids = [];
+
     /** The number of observation points passed so far, by any coroutine. */
     private static int $points = 0;
 
@@ -149,8 +173,9 @@ final class Attribution
     private static bool $loopTurned = false;
 
     /**
-     * Per coroutine counit did not create itself (one a test started with go() or through
-     * CoroutineGroup): the test it descends from, or false when none is known.
+     * Per coroutine counit did not create itself (one a test started with go()): the test it
+     * descends from, or false when none is known. The members of a CoroutineGroup have an owner
+     * of their own (see memberStarted()).
      *
      * @var array<int, false|string>
      */
@@ -174,6 +199,7 @@ final class Attribution
 
         // The creator's slice ends here: the observation points of the new coroutine are not
         // a sign of a yield of the creator's. It starts a new one in resumed().
+        self::watchForeignCoroutines(1);
         $creator = Coroutine::getPcid();
         if (is_int($creator)) {
             self::closeSlice($creator);
@@ -209,6 +235,10 @@ final class Attribution
             return;
         }
 
+        self::watchForeignCoroutines();
+        // A member of a CoroutineGroup ends like any coroutine counit starts.
+        unset(self::$members[self::currentCoroutineId()]);
+
         self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
         self::switchTo(null);
@@ -235,6 +265,7 @@ final class Attribution
             return;
         }
 
+        self::watchForeignCoroutines();
         self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
         self::switchTo(null);
@@ -248,8 +279,9 @@ final class Attribution
     }
 
     /**
-     * Whether the current coroutine is the one PHPUnit itself runs on -- not a test's, and not
-     * one a test started on its own (go(), CoroutineGroup), whose sleeps the shims observe too.
+     * Whether the current coroutine is the one PHPUnit itself runs on -- not a test's, not a
+     * CoroutineGroup member's and not one a test started on its own (go()), whose sleeps the
+     * shims observe too.
      */
     public static function onRunner(): bool
     {
@@ -295,6 +327,9 @@ final class Attribution
             try {
                 \Swoole\Event::defer(static function (): void {
                     self::$loopTurned = true;
+                    // Swoole runs the callback in a coroutine of its own, which no test has
+                    // started: see watchForeignCoroutines().
+                    self::$counitCids[] = self::currentCoroutineId();
                 });
                 self::$loopWatched = true;
             } catch (\Throwable) {
@@ -383,6 +418,7 @@ final class Attribution
             return;
         }
 
+        self::watchForeignCoroutines();
         if (!$fromChild) {
             self::dropStaleClaim(self::currentCoroutineId());
         }
@@ -414,9 +450,11 @@ final class Attribution
             return false;
         }
 
-        $owner = self::$cidOwner[self::currentCoroutineId()] ?? null;
+        $cid   = self::currentCoroutineId();
+        $owner = self::$cidOwner[$cid] ?? null;
 
-        return ($owner !== null) && (self::$current === $owner);
+        // A member of a CoroutineGroup shares the handlers of the test that runs the group.
+        return ($owner !== null) && (self::$current === $owner) && !isset(self::$members[$cid]);
     }
 
     /**
@@ -429,6 +467,7 @@ final class Attribution
             return;
         }
 
+        self::watchForeignCoroutines();
         self::$mainCid = self::currentCoroutineId();
         // What PHPUnit's coroutine ran since the last test (a class-level hook, say) is a slice
         // like any other: see testFinished().
@@ -450,6 +489,7 @@ final class Attribution
             return;
         }
 
+        self::watchForeignCoroutines();
         // PHPUnit's coroutine must still hold the counter for the test: see verifyHeldCounter().
         self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
@@ -459,6 +499,107 @@ final class Attribution
         self::$sliceStart[self::currentCoroutineId()] = self::$points;
 
         self::$harvested[$testId] = Assert::getCount();
+    }
+
+    /**
+     * A member of a CoroutineGroup starts running, in a coroutine of its own: it claims the
+     * counter for the test whose coroutine runs the group, as that coroutine did until now.
+     * Without this the member's assertions were attributed to nobody once the group's creator
+     * had yielded: the test's number in the JUnit report was too low, and the test was never
+     * reported for performing no assertions. The member ends with coroutineFinished(), and the
+     * creator brackets its work with memberYielded() and awaitingMembers()/membersAwaited().
+     *
+     * Unlike a coroutine of Counit::create(), a member does not make the test one counit ran a
+     * coroutine for (a test that runs a group on the coroutine PHPUnit runs on is counted by
+     * PHPUnit itself), and its slices are not trustworthy for HandlerIsolation: the handlers
+     * of the test stay on the shared stacks while the group runs, for its members to use.
+     */
+    public static function memberStarted(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        self::watchForeignCoroutines(1);
+        $creator = Coroutine::getPcid();
+        $creator = is_int($creator) ? $creator : -1;
+        self::closeSlice($creator);
+
+        $owner = self::ownerOf($creator);
+        $cid   = self::currentCoroutineId();
+        if ($owner !== null && $cid > 0) {
+            self::$cidOwner[$cid] = $owner;
+            self::$members[$cid]  = true;
+
+            // As in coroutineStarted(): the creator must hold the counter for the test.
+            if (self::$current !== $owner || self::$holder !== $creator) {
+                self::$unattributed[$owner] = true;
+                self::dropStaleClaim($creator);
+            }
+        }
+
+        self::switchTo($owner, true);
+        self::$sliceStart[$cid] = self::$points;
+    }
+
+    /**
+     * Back on the coroutine that runs a CoroutineGroup, right after a member was started (it has
+     * yielded or finished): re-claim the counter. The counter half of resumed(true).
+     */
+    public static function memberYielded(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        $cid = self::currentCoroutineId();
+        self::switchTo(self::ownerOf($cid), true);
+        self::$sliceStart[$cid] = self::$points;
+    }
+
+    /**
+     * The coroutine that runs a CoroutineGroup is about to wait for its members: the counter
+     * half of suspended(). The test's handlers and counit's diagnostics handler are left as they
+     * are: the members run on behalf of the same test.
+     */
+    public static function awaitingMembers(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        self::watchForeignCoroutines();
+        self::closeSlice(self::currentCoroutineId());
+        self::verifyHeldCounter();
+        self::switchTo(null);
+
+        // As in suspended(): the code coverage data is sliced, and the coroutine runs no test
+        // code until membersAwaited().
+        if (self::onRunner()) {
+            Coverage::runnerSuspended();
+        }
+
+        self::$parked[self::currentCoroutineId()] = true;
+    }
+
+    /** The wait for the members of a CoroutineGroup is over: the counter half of resumed(). */
+    public static function membersAwaited(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        $cid = self::currentCoroutineId();
+        self::watchForeignCoroutines();
+        self::dropStaleClaim($cid);
+
+        if (self::onRunner()) {
+            Coverage::runnerResumed();
+        }
+
+        self::switchTo(self::ownerOf($cid), true);
+        unset(self::$parked[$cid]);
+        self::$sliceStart[$cid] = self::$points;
     }
 
     /**
@@ -662,13 +803,49 @@ final class Attribution
     private static function verifyHeldCounter(): void
     {
         $cid   = self::currentCoroutineId();
-        $owner = self::$cidOwner[$cid] ?? ($cid === self::$mainCid ? self::$mainOwner : null);
+        $owner = self::ownerOf($cid);
 
         if ($owner !== null && (self::$current !== $owner || self::$holder !== $cid)) {
             self::$unattributed[$owner] = true;
         }
 
         self::dropStaleClaim($cid);
+    }
+
+    /**
+     * Called first at every observation point. Swoole numbers coroutines consecutively, and every
+     * coroutine counit starts announces itself right away (coroutineStarted() and
+     * memberStarted(), which pass 1 for themselves; the callback of mayHaveRunBesides(), which
+     * Swoole runs in a coroutine, through $counitCids), so a newer coroutine than that is one counit
+     * did not start: go(), Swoole\Coroutine::create(). Such a coroutine passes no observation point,
+     * and what it asserts while its test waits at an observed yield is attributed to nobody: the
+     * test that held the counter when it appeared has an undercount for a tally, which must not
+     * pass for proof that the test performed no assertions. (The holder is the test that started
+     * the coroutine, or a test whose claim is stale and which is remembered for that already.)
+     * Without the statistic nothing is known, which is the behavior before this check.
+     */
+    private static function watchForeignCoroutines(int $announced = 0): void
+    {
+        // The is_array() check exists for PHPStan only: swoole/ide-helper types stats() as mixed.
+        $stats = Coroutine::stats();
+        $last  = is_array($stats) ? ($stats['coroutine_last_cid'] ?? null) : null;
+        if (!is_int($last) || $last <= self::$lastCid) {
+            return;
+        }
+
+        // counit's own callbacks in the event loop ran in new coroutines as well.
+        foreach (self::$counitCids as $cid) {
+            if ($cid > self::$lastCid && $cid <= $last) {
+                $announced++;
+            }
+        }
+        self::$counitCids = [];
+
+        if ($last > self::$lastCid + $announced && self::$current !== null) {
+            self::$unattributed[self::$current] = true;
+        }
+
+        self::$lastCid = $last;
     }
 
     /**
@@ -763,5 +940,14 @@ final class Attribution
         $cid = Coroutine::getCid();
 
         return is_int($cid) ? $cid : -1;
+    }
+
+    /**
+     * The test a coroutine runs for: the one it was started for, or, for the coroutine PHPUnit
+     * runs on, the test PHPUnit is running.
+     */
+    private static function ownerOf(int $cid): ?string
+    {
+        return self::$cidOwner[$cid] ?? ($cid === self::$mainCid ? self::$mainOwner : null);
     }
 }

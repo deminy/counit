@@ -52,7 +52,8 @@ final class CoroutineGroup
      * runViaNestedCoroutines()'s own implementation follows.
      *
      * Unlike `Counit::create()`, this never returns before the work is done, so it does not
-     * participate in counit's assertion-attribution or late-failure/skip machinery: every
+     * participate in counit's late-failure/skip machinery (what the callables assert is counted
+     * for the calling test, see Attribution::memberStarted()): every
      * callable runs to completion regardless of what its siblings do, and the first Throwable
      * any of them threw -- a failed assertion among them -- is rethrown from here, once
      * everything has finished, exactly as it would be had that callable simply been called
@@ -256,6 +257,9 @@ final class CoroutineGroup
         foreach ($callables as $callable) {
             $cids[] = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $test, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
+                // The member asserts for the test that runs the group; see
+                // Attribution::memberStarted().
+                Attribution::memberStarted();
                 Diagnostics::coroutineStarted($test);
                 try {
                     $callable();
@@ -270,11 +274,17 @@ final class CoroutineGroup
                     }
                 } finally {
                     Helper::parkIfEnding();
+                    Attribution::coroutineFinished();
                     Diagnostics::coroutineFinished();
                     $waitGroup->done();
                 }
             }));
+
+            // The member has yielded or finished: this coroutine holds the counter again.
+            Attribution::memberYielded();
         }
+
+        Attribution::awaitingMembers();
 
         try {
             $finished = $waitGroup->wait($timeoutSeconds ?? -1.0);
@@ -300,6 +310,8 @@ final class CoroutineGroup
             }
 
             throw $e;
+        } finally {
+            Attribution::membersAwaited();
         }
 
         if ($thrown !== null) {

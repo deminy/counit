@@ -865,6 +865,88 @@ jobs:
           grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/foreign.log
           grep -qF 'This test is not expected to perform assertions but performed 1 assertion' /tmp/foreign.log
 
+      - name: Test Assertion-Count Risky Checks Of Joined Tests
+        # While PHPUnit's coroutine waits for a joined test (a #[Depends] producer) or, for a
+        # backed-up test, for the tests in flight, other tests assert into the test's counting
+        # window. The verdicts must be the blocking ones all the same: a producer without
+        # assertions is risky, one that declares none is not reported for its neighbours'
+        # assertions, and a backed-up test is judged by its own. A producer whose only
+        # assertion is made by a coroutine counit did not start used to be reported under
+        # Swoole (`Tests: 12, Assertions: 16, Risky: 3.`). Under Swoole the number in the
+        # message of the declared-none producer that does assert counts the window, hence the
+        # pattern. Identical with and without Swoole otherwise.
+        run: |
+          for target in UselessTestJoinedTest UselessTestJoinedManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/joined.xml "tests/regression/${target}.php" > /tmp/joined.log 2> /tmp/joined.err || rc=$?
+            cat /tmp/joined.log /tmp/joined.err
+            test "$rc" -eq 0
+            grep -qF 'Tests: 12, Assertions: 16, Risky: 2.' /tmp/joined.log
+            grep -qF "${target}::testUselessProducer" /tmp/joined.log
+            grep -qF "${target}::testDeclaresNoneProducerThatAsserts" /tmp/joined.log
+            test "$(grep -cF 'This test did not perform any assertions' /tmp/joined.log)" -eq 1
+            test "$(grep -cE '^This test is not expected to perform assertions but performed [0-9]+ assertions?$' /tmp/joined.log)" -eq 1
+            if grep -qE "${target}::(testDeclaresNoneProducer|testAssertingProducer|testRawCoroutineProducer)\$" /tmp/joined.log; then exit 1; fi
+            grep -qE '<testcase name="testAssertsDuringJoins" [^>]*assertions="4"' /tmp/joined.xml
+            grep -qE '<testcase name="testDeclaresNoneProducer" [^>]*assertions="0"' /tmp/joined.xml
+            grep -qE '<testcase name="testUselessProducer" [^>]*assertions="0"' /tmp/joined.xml
+            grep -qE '<testcase name="testDeclaresNoneProducerThatAsserts" [^>]*assertions="1"' /tmp/joined.xml
+            grep -qE '<testcase name="testAssertingProducer" [^>]*assertions="1"' /tmp/joined.xml
+            test "$(grep -cE '<testcase name="testConsumer[A-Za-z]*" [^>]*assertions="1"' /tmp/joined.xml)" -eq 5
+            if grep -qF 'counit notice:' /tmp/joined.err; then exit 1; fi
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky "tests/regression/${target}.php" > /tmp/joined.log 2>&1 || rc=$?
+            test "$rc" -eq 1
+            grep -qF 'Tests: 12, Assertions: 16, Risky: 2.' /tmp/joined.log
+          done
+          for target in UselessTestBackedUpTest UselessTestBackedUpManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/joined.xml "tests/regression/${target}.php" > /tmp/joined.log 2> /tmp/joined.err || rc=$?
+            cat /tmp/joined.log /tmp/joined.err
+            test "$rc" -eq 0
+            grep -qF 'Tests: 4, Assertions: 4, Risky: 1.' /tmp/joined.log
+            grep -qF "${target}::testBackedUpUseless" /tmp/joined.log
+            grep -qF 'This test did not perform any assertions' /tmp/joined.log
+            if grep -qF 'is not expected to perform assertions' /tmp/joined.log; then exit 1; fi
+            if grep -qF "${target}::testBackedUpDeclaresNone" /tmp/joined.log; then exit 1; fi
+            grep -qE '<testcase name="testAssertsDuringFirstBarrier" [^>]*assertions="2"' /tmp/joined.xml
+            grep -qE '<testcase name="testBackedUpDeclaresNone" [^>]*assertions="0"' /tmp/joined.xml
+            grep -qE '<testcase name="testBackedUpUseless" [^>]*assertions="0"' /tmp/joined.xml
+            if grep -qF 'counit notice:' /tmp/joined.err; then exit 1; fi
+          done
+
+      - name: Test Assertions Of CoroutineGroup Members
+        # A member of a CoroutineGroup asserts in a coroutine of its own. After the group's
+        # creator had yielded, its assertions used to be attributed to nobody under Swoole:
+        # assertions="0" in the JUnit report for a test whose group asserts, and neither risky
+        # check reported (`Tests: 5, Assertions: 10.` without `Risky: 2`). The manual fixture
+        # also runs a group on the coroutine PHPUnit runs on. Identical with and without Swoole.
+        run: |
+          for target in CoroutineGroupAssertionsTest:5:10 CoroutineGroupAssertionsManualTest:6:12; do
+            IFS=: read -r class tests assertions <<< "$target"
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/group.xml "tests/regression/${class}.php" > /tmp/group.log 2> /tmp/group.err || rc=$?
+            cat /tmp/group.log /tmp/group.err
+            test "$rc" -eq 0
+            grep -qF "Tests: ${tests}, Assertions: ${assertions}, Risky: 2." /tmp/group.log
+            grep -qF "${class}::testGroupWithoutAssertions" /tmp/group.log
+            grep -qF "${class}::testDeclaresNoneButGroupAsserts" /tmp/group.log
+            test "$(grep -cF 'This test did not perform any assertions' /tmp/group.log)" -eq 1
+            test "$(grep -cF 'This test is not expected to perform assertions but performed 2 assertions' /tmp/group.log)" -eq 1
+            grep -qE '<testcase name="testAssertsMeanwhile" [^>]*assertions="3"' /tmp/group.xml
+            grep -qE '<testcase name="testGroupAsserts" [^>]*assertions="2"' /tmp/group.xml
+            grep -qE '<testcase name="testGroupWithoutAssertions" [^>]*assertions="0"' /tmp/group.xml
+            grep -qE '<testcase name="testDeclaresNoneButGroupAsserts" [^>]*assertions="2"' /tmp/group.xml
+            grep -qE '<testcase name="testAssertsAroundGroup" [^>]*assertions="3"' /tmp/group.xml
+            if [ "$class" = CoroutineGroupAssertionsManualTest ]; then
+              grep -qE '<testcase name="testGroupOnPhpunitsCoroutine" [^>]*assertions="2"' /tmp/group.xml
+            fi
+            if grep -qF 'counit notice:' /tmp/group.err; then exit 1; fi
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky "tests/regression/${class}.php" > /tmp/group.log 2>&1 || rc=$?
+            test "$rc" -eq 1
+          done
+
       - name: Test Failed assert() Statements
         # A failed assert() statement counts as one assertion. Thrown after the first yield it
         # used to go uncounted (`Tests: 4, Assertions: 5, Failures: 3.`, and assertions="1" in
@@ -2529,6 +2611,23 @@ jobs:
           grep -qF 'Tests: 2, Assertions: 4, Risky: 1.' /tmp/targets.log
           grep -qF 'BTest::testRunsUnlistedCodeBeforeItsFirstWait' /tmp/targets.log
           if grep -qF 'ATest::testWaitsUnobserved' /tmp/targets.log; then exit 1; fi
+
+          # The callback counit defers to the event loop while it attributes coverage runs in
+          # a coroutine of its own, which must not pass for one a test started: the test whose
+          # setUp() waits at an unobservable yield meanwhile used to lose its "did not perform
+          # any assertions" verdict in a coverage run (`OK (3 tests, 3 assertions)`).
+          for strict in '' --strict-coverage; do
+            covered -c phpunit.xml.dist --coverage-filter "$dir/src" $strict "$dir/LoopWatch"
+            test "$rc" -eq 0
+            grep -qF 'Tests: 3, Assertions: 3, Risky: 1.' /tmp/targets.log
+            grep -qF 'LoopWatchTest::testPerformsNoAssertions' /tmp/targets.log
+            grep -qF 'This test did not perform any assertions' /tmp/targets.log
+            grep -qF '(5/9)' /tmp/targets.log
+          done
+          rc=0
+          ./counit -c phpunit.xml.dist "$dir/LoopWatch" > /tmp/targets.log 2>&1 || rc=$?
+          test "$rc" -eq 0
+          grep -qF 'Tests: 3, Assertions: 3, Risky: 1.' /tmp/targets.log
 
       - name: Test Coverage Contribution Check
         # --require-coverage-contribution (PHPUnit 13.2 and later) flags a test whose coverage
