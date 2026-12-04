@@ -8,6 +8,99 @@ Two release series are maintained in parallel: the **1.x** series (branch `maste
 ~13.0, while the **0.x** series (branch `0.x`) is the maintenance line for PHPUnit ~8.0 / ~9.0. Tags carry no `v`
 prefix.
 
+## 1.1.7 - 2026-12-04
+
+Bug-fix release for the 1.x series: a row-by-row review of counit against plain PHPUnit closes most of the remaining
+differences for tests that fail, skip, print or register expectations after their first yield, and Swoole 6.3 and
+PHPUnit 13.5 are supported. Supported versions are unchanged (~12.5.24 on PHP >= 8.3, ~13.0 on PHP >= 8.4.1), and no
+test needs changing. **Upgrade if you run Swoole 6.3 or PHPUnit 13.5**: with 1.1.6, Swoole 6.3 prints a deprecation,
+warning or notice from a test body a second time, raw, and PHPUnit 13.5 loses assertions around process-isolated
+tests.
+
+**Upgrade note.** A run that passed can now fail, where it only passed because counit missed something: mocks and
+expectations a test sets up after its first yield are now verified, and a failed `assert()` statement after a yield
+is counted. A test that calls `exit()` now ends the run, as under plain PHPUnit.
+
+### Bug fixes
+
+- **Diagnostics are no longer printed twice on Swoole 6.3.** Swoole 6.3 gives every coroutine its own
+  `error_reporting()` level, so PHP printed a deprecation, warning or notice triggered before a test's first yield
+  raw, next to PHPUnit's own report of it, and a level set in `setUp()` was lost. (4d7626b)
+- **PHPUnit 13.5.** Runs with process-isolated tests no longer come out short of assertions, depending on the
+  machine's load; `--show-effective-configuration` no longer ends in a crash report with exit code 255; the
+  `--stop-on-*` thresholds are read through 13.2's accessors, as the old ones are deprecated. (a843ba2, bebefaf,
+  19de859)
+- **A test that calls `exit()` ends the run**, with PHPUnit's "Premature end of PHP process" message and exit code
+  and no summary. Before, the test errored with `Swoole\ExitException` and the run went on. An `exit()` in `setUp()`
+  or an after-test hook still errors. (db4a03b, 783ae17)
+- **Time limits and Ctrl+C take effect while a test waits.** `--timeout`, `--enforce-time-limit` and `SIGINT` only
+  took effect when the sleep or IO call a test was in returned, and PHPUnit 13.5's watchdog killed such a run. An
+  exceeded limit now aborts the test at the call it waits in, and a second `SIGINT` ends the run at once. Needs
+  `ext-pcntl` and Swoole 6.1 or newer. (b349b5b, dd4ae65)
+- **Mocks and expectations set up after the first yield are verified.** A mock created or configured after a yield
+  was never verified, and an exception, output, deprecation or error-log expectation registered there was ignored.
+  A `Counit::defer()` cleanup can still satisfy or violate a mock expectation. (cf582bc, 43615d1, 260ca93)
+- **A test that expects a deprecation or an `error_log()` call no longer fails** when it comes only after a sleep or
+  IO call. (0c2d760)
+- **`#[Repeat]` and `#[Retry]` work for a test that fails after its first yield.** (f485315)
+- **`onNotSuccessfulTest()` is called for a failure, error, skip or incomplete reached after the first yield**, once
+  per test, in both approaches; an error thrown there goes through the test's `transformException()` first.
+  (c6be6b5, 6dae728)
+- **`Counit::defer()` cleanups run in blocking mode and inside `Counit::createAndJoin()`.** One registered in an
+  automatic-approach test body, or inside `createAndJoin()`, never ran without Swoole. Cleanups now run after the
+  body and before `tearDown()`, in both modes. (fbc83e3)
+- **A failed `assert()` statement after a yield is counted** as one assertion; the run's total was one short.
+  (a614a53)
+- **"No assertions" risky checks are decided per test.** A test that declares it performs no assertions was charged
+  with a neighbour's, and a test asserting in `setUp()` after a wait, or through a coroutine of its own, was
+  reported for performing none. Risky verdicts PHPUnit reached at the first yield for a test that then failed or
+  was skipped are withdrawn. (2b63005, f04e288, 7adfe70)
+- **A process-isolated test with a backup attribute no longer loses other tests' assertions.** (ce816c1)
+- **Error and exception handlers a test registers stay its own**: one registered in `setUp()` and removed in
+  `tearDown()`, or held across network or database IO, no longer leaks into other tests or earns a false "did not
+  remove its own handlers" risky verdict. An error handler registered before PHPUnit's (a bootstrap script,
+  `setUpBeforeClass()`) is called after a yield as well. (edbdae5, 69eb01b, 4a6c323)
+- **Diagnostics reach the right test** when the callable given to `Counit::create()` or `CoroutineGroup` is a static
+  closure, a first-class callable or an invokable object (before: `NoTestCaseObjectOnCallStackException`, or a
+  dropped diagnostic), when a test starts a coroutine of its own with `go()`, and while a manual-approach test
+  waits for a `CoroutineGroup`. (fd25ca4, 4ab6196, c74505c)
+- **Code coverage after the first yield belongs to the test that ran it.** Lines were filtered with another test's
+  `#[CoversClass]` targets or not collected, and `--strict-coverage` blamed the wrong test.
+  `--require-coverage-contribution` no longer flags a test whose covered code runs after a sleep or IO call; every
+  test is joined while that option is active and coverage is collected. (cee6cff, 45b1c61, 2825fa3, 8bb38c8)
+- **Reports show late results.** TestDox rows and the Open Test Reporting log (PHPUnit 12.5.40+ / 13.4.3+) showed
+  a pass for a test that failed, errored or was skipped after its first yield; the JUnit report now carries output
+  printed after a yield, and the test-run history keeps the right durations. (7adfe70, 85367c2, 3a57773, 51e1915)
+- **Late output goes where PHPUnit prints**: to STDERR with `--stderr`, nowhere with `--no-output`. (6e30a71)
+- **Invocations that run no tests end as under PHPUnit.** A bail-out PHPUnit only finds after loading the XML
+  configuration ended in "An error occurred inside PHPUnit" and exit code 255, and a repeated, deprecated or
+  conflicting command-line option was reported twice before PHPUnit 13.4. (e3c9fdd, 93bccd4)
+- **No abort on Swoole 6.3 when the run ends while a test waits in a curl request** (exit code 134 on PHP 8.5).
+  (f86ea69)
+
+### Changes
+
+- **Late verdicts are listed in the order the tests started**, with one progress marker per test, and a late
+  diagnostic marks the test that triggered it; the progress line now matches a blocking run. (15d18ad, 1a76767,
+  af576bb)
+- **counit's own frames are left out of stack traces**, as PHPUnit leaves out its own: a listing shows the test's
+  line only. (d1d3838)
+- **Swoole 5.1 and newer is documented as supported**, 6.0 and newer with PHPUnit 13, and every series from 5.1 to
+  6.3 is tested. `README.md` lists the oldest Swoole series per line; the series older than 6.1 are optionally
+  supported: they work, but a fix that cannot be made to work on one of them may be released for Swoole 6.1 and
+  newer only. (3220fd1, 470bed2, 0dd3ac3, 1f1c454)
+- **`docs/compatibility.md` is rewritten** from measurements against plain PHPUnit: every feature with what remains
+  different, in a matrix shared with the 0.x line, plus a note on the memory a large run needs under Swoole.
+  (e743c7e, 1c66c93, e91706b, 25e7e60, 27af47c)
+- **One more fallback is announced**: when PHPUnit internals needed to replay late verdicts are gone, counit says so
+  in a `counit notice:` line. (f58801c, c4dcf96)
+
+### Housekeeping
+
+- `dev-master` is aliased as `1.x-dev`, so Packagist ranks it above `0.x-dev`. (654401c)
+
+**Full changelog**: https://github.com/deminy/counit/compare/1.1.6...1.1.7
+
 ## 1.1.6 - 2026-11-09
 
 Bug-fix release for the 1.x series: follows PHPUnit's changed after-test hook rules (12.5.43 / 13.4.6) and prepares
