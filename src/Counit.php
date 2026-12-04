@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\IncompleteTest;
 use PHPUnit\Framework\SkippedTest;
 use PHPUnit\Framework\TestCase;
@@ -142,6 +143,15 @@ class Counit
      * @var array<int, array{test: TestCase, seconds: float}>
      */
     private static $testDurations = [];
+
+    /**
+     * Tests (by spl_object_id()) a failed assert() statement has been counted for; see
+     * failedAssertStatement(). The test object itself is kept, so that its id cannot be handed
+     * to another test while the run lasts.
+     *
+     * @var array<int, TestCase>
+     */
+    private static $failedAssertStatements = [];
 
     /**
      * Whether the most recent create() call joined its coroutine because the calling test had an
@@ -352,6 +362,11 @@ class Counit
                             }
                             self::markAbortedAfterReport($key);
                         } else {
+                            if ($e instanceof \AssertionError && $caller instanceof TestCase) {
+                                // A failed assert() statement; see failedAssertStatement().
+                                $e = self::failedAssertStatement($caller, $e);
+                            }
+
                             $uniqueKey                          = self::uniqueDeferredKey($description, self::$deferredFailures);
                             self::$deferredFailures[$uniqueKey] = $e;
                             if ($caller instanceof TestCase) {
@@ -811,6 +826,47 @@ class Counit
     private static function nanoseconds(): int
     {
         return function_exists('hrtime') ? (int) hrtime(true) : (int) (microtime(true) * 1e9);
+    }
+
+    /**
+     * What TestResult::run() makes of a failed assert() statement (an \AssertionError leaving
+     * runBare(); zend.assertions=1 and assert.exception=1): it counts one assertion on the test
+     * and reports a FAILURE whose message names the statement's file and line. One thrown after
+     * the test's first yield never reaches that catch block, and used to be replayed as an ERROR
+     * (exit code 2 instead of 1) with its assertion uncounted. The assertion is counted on the
+     * test object, as PHPUnit does: counts added after a test's report are picked up by
+     * AssertionCountListener for the run's total and the JUnit report. Counted once per test:
+     * in blocking mode a test ends at its first failed statement, while a manual-approach test
+     * with several coroutines can fail more than one.
+     *
+     * Called after onNotSuccessfulTest() has seen the \AssertionError itself, as in runBare().
+     * The original is chained as the failure's previous Throwable, as the current PHPUnit 8.5
+     * and 9.6 releases do (their listing then shows it under "Caused by"). Older releases do
+     * not chain it: the oldest cannot (their exception class accepts only an \Exception there),
+     * and on those in between the late listing has that block where blocking mode's has not.
+     */
+    private static function failedAssertStatement(TestCase $test, \AssertionError $error): AssertionFailedError
+    {
+        $key = spl_object_id($test);
+        if (!isset(self::$failedAssertStatements[$key])) {
+            self::$failedAssertStatements[$key] = $test;
+            $test->addToAssertionCount(1);
+        }
+
+        $frame   = $error->getTrace()[0] ?? [];
+        $message = sprintf(
+            '%s in %s:%s',
+            $error->getMessage(),
+            $frame['file'] ?? $error->getFile(),
+            $frame['line'] ?? $error->getLine()
+        );
+
+        try {
+            return new AssertionFailedError($message, 0, $error);
+        } catch (\TypeError $t) {
+            // The oldest supported releases accept only an \Exception as the previous one.
+            return new AssertionFailedError($message);
+        }
     }
 
     /**

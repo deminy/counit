@@ -726,6 +726,32 @@ jobs:
           if grep -qF 'already been reported as passed' /tmp/late-teardown.err; then exit 1; fi
           if grep -qF 'counit notice:' /tmp/late-teardown.err; then exit 1; fi
 
+      - name: Test Failed assert() Statements
+        # TestResult::run() counts a failed assert() statement (an AssertionError leaving
+        # runBare()) as one assertion and reports a failure. Thrown after the test's first yield
+        # -- in the body, or in tearDown() of the automatic approach -- it never reaches that
+        # catch block and used to be replayed as an error, uncounted: `Tests: 4, Assertions: 5,
+        # Errors: 2, Failures: 1.` and exit code 2. counit now converts and counts it the same
+        # way (see Counit::failedAssertStatement()): the same summary, exit code and JUnit
+        # report with and without Swoole. zend.assertions and assert.exception are switched on
+        # for the run: a production php.ini compiles assert() out, and PHP 7 warns by default.
+        run: |
+          for target in FailedAssertStatementTest FailedAssertStatementManualTest; do
+            rc=0
+            php -d zend.assertions=1 -d assert.exception=1 ./counit -c phpunit.xml.dist --log-junit /tmp/assert-junit.xml "tests/regression/${target}.php" > /tmp/assert.log 2> /tmp/assert.err || rc=$?
+            cat /tmp/assert.log /tmp/assert.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 4, Assertions: 7, Failures: 3.' /tmp/assert.log
+            grep -qF 'There were 3 failures:' /tmp/assert.log
+            test "$(grep -cE "^assert\\(strlen\\(\\\$this->getName\\(\\)\\) > 100\\) in .*${target}\\.php:[0-9]+\$" /tmp/assert.log)" -eq 3
+            grep -q 'testcase name="testFailsAfterYield"[^>]* assertions="2"' /tmp/assert-junit.xml
+            test "$(grep -c '<failure type="PHPUnit\\Framework\\AssertionFailedError"' /tmp/assert-junit.xml)" -eq 3
+            if grep -qF '<error' /tmp/assert-junit.xml; then exit 1; fi
+            if grep -qF 'already been reported as passed' /tmp/assert.err; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/assert.err; then exit 1; fi
+          done
+          grep -q 'testcase name="testFailsAfterYieldNoCredit"[^>]* assertions="2"' /tmp/assert-junit.xml
+
       - name: Test Post-Yield Diagnostics
         # PHPUnit 8/9 convert deprecations/notices/warnings into exceptions thrown at the call
         # site, through an error handler TestResult::run() registers OUTSIDE runBare() -- so a
