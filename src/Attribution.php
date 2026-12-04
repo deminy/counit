@@ -728,6 +728,29 @@ final class Attribution
     }
 
     /**
+     * The given test when it is the one the current coroutine runs for, null otherwise.
+     *
+     * Counit::create() asks this about the test it found on the call stack when its caller is
+     * not a test object (a helper object, a static closure, a callable of another object): the
+     * coroutine it starts is counted for that test only when the stack and the coroutine agree.
+     * They do not when the nearest test object on the stack belongs to another test -- a
+     * closure a test created in its setUp() and kept in a static property or a shared fixture,
+     * called by a later test, has the first test for its object. Counting the coroutine for
+     * that one would give an innocent test, possibly still in flight, the assertions, the
+     * covered lines (and with --strict-coverage a risky verdict for them) and the handler
+     * verdict of code it never ran; a coroutine without an owner only loses its own numbers.
+     * A coroutine a test starts itself (go()) is run for no test counit knows of.
+     */
+    public static function runningHere(?\PHPUnit\Framework\TestCase $test): ?\PHPUnit\Framework\TestCase
+    {
+        if (!self::$enabled || $test === null) {
+            return null;
+        }
+
+        return self::ownerOf(self::currentCoroutineId()) === $test->valueObjectForEvents()->id() ? $test : null;
+    }
+
+    /**
      * The test the current coroutine's code belongs to, for Coverage: $owner as the counter is
      * handed over, except in a coroutine a test started on its own, whose owner is the test it
      * descends from and not the test PHPUnit happens to be running.

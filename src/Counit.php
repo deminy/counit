@@ -205,10 +205,19 @@ class Counit
             // call stack; see Diagnostics::onStackOf().
             $test = $caller instanceof TestCase ? $caller : Diagnostics::testOnCallStack();
 
-            $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
+            // The test the coroutine's assertions, covered lines and handlers are counted for:
+            // that test as well when a helper object, a static closure or a callable of another
+            // object makes this call for it -- provided the test found on the call stack is the
+            // one this coroutine runs for; see Attribution::runningHere(). Everything else
+            // below stays with the direct caller: a coroutine such a call starts is not joined,
+            // credited or verified for the test.
+            $owner   = $caller instanceof TestCase ? $caller : Attribution::runningHere($test);
+            $ownerId = $testId ?? $owner?->valueObjectForEvents()->id();
+
+            $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $owner, $ownerId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
                 error_reporting($errorReporting);
-                Attribution::coroutineStarted($testId);
-                Coverage::remember($caller);
+                Attribution::coroutineStarted($ownerId);
+                Coverage::remember($owner);
                 Diagnostics::coroutineStarted($test);
                 HandlerIsolation::sliceStarted();
                 $obHandle  = OutputCapture::start();
@@ -399,7 +408,7 @@ class Counit
                     // Whatever this coroutine still holds on the handler stacks is its leak;
                     // recorded here -- while the ownership state is still intact -- for the
                     // end-of-run verdict emit. See HandlerIsolation.
-                    HandlerIsolation::coroutineFinished($testId);
+                    HandlerIsolation::coroutineFinished($ownerId);
                     Attribution::coroutineFinished();
                     Diagnostics::coroutineFinished();
                     $done->push(true);
@@ -753,11 +762,14 @@ class Counit
 
         // See create(): the frame that carries the test.
         $test = $caller instanceof TestCase ? $caller : Diagnostics::testOnCallStack();
+        // See create(): the test the assertions, covered lines and handlers are counted for.
+        $owner   = $caller instanceof TestCase ? $caller : Attribution::runningHere($test);
+        $ownerId = $testId ?? $owner?->valueObjectForEvents()->id();
 
-        $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+        $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $owner, $ownerId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
             error_reporting($errorReporting);
-            Attribution::coroutineStarted($testId);
-            Coverage::remember($caller);
+            Attribution::coroutineStarted($ownerId);
+            Coverage::remember($owner);
             Diagnostics::coroutineStarted($test);
             HandlerIsolation::sliceStarted();
             $obHandle = OutputCapture::start();
@@ -790,7 +802,7 @@ class Counit
                 [$capturedOutput, $outputLevelDelta] = OutputCapture::stop($obHandle);
 
                 // See create() -- same leak recording for the joined path.
-                HandlerIsolation::coroutineFinished($testId);
+                HandlerIsolation::coroutineFinished($ownerId);
                 Attribution::coroutineFinished();
                 Diagnostics::coroutineFinished();
                 $done->push(true);

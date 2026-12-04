@@ -2629,6 +2629,47 @@ jobs:
           test "$rc" -eq 0
           grep -qF 'Tests: 3, Assertions: 3, Risky: 1.' /tmp/targets.log
 
+          # A coroutine that a helper object, a static closure or a callable of another object
+          # starts for the test (Counit::create() or createAndJoin() not called by the test
+          # method itself) had no owner: the lines it ran after its first yield were missing
+          # from the report (3 of 9 here), and its assertions from the test's JUnit number
+          # (1, and 4 for the joined one). The owner is the test found on the call stack.
+          for strict in '' --strict-coverage; do
+            # The three create() tests and the neighbour alone: the joined and the nested test
+            # run the same lines in a coroutine that always had an owner, and hide the loss.
+            covered -c phpunit.xml.dist --coverage-filter "$dir/src" $strict --filter 'testHelperObjectCreates$|testStaticClosureCreates|testCallableOfAnotherObjectCreates|testOtherTargetMeanwhile' "$dir/HelperCreate"
+            test "$rc" -eq 0
+            grep -qF 'OK (4 tests, 8 assertions)' /tmp/targets.log
+            grep -qF '(6/9)' /tmp/targets.log
+            covered -c phpunit.xml.dist --coverage-filter "$dir/src" $strict --log-junit /tmp/helper.xml "$dir/HelperCreate"
+            test "$rc" -eq 0
+            grep -qF 'OK (6 tests, 13 assertions)' /tmp/targets.log
+            grep -qF '(6/9)' /tmp/targets.log
+            for name in testHelperObjectCreates testStaticClosureCreates testCallableOfAnotherObjectCreates testHelperObjectJoins testOtherTargetMeanwhile; do
+              grep -qE "<testcase name=\"$name\" [^>]*assertions=\"2\"" /tmp/helper.xml
+            done
+            grep -qE '<testcase name="testHelperObjectCreatesAfterAYield" [^>]*assertions="3"' /tmp/helper.xml
+            # The test on the call stack is not the one running the code (a closure of another
+            # test, which is still in flight): that test must not become the owner.
+            covered -c phpunit.xml.dist --coverage-filter "$dir/src" $strict --log-junit /tmp/helper.xml "$dir/HelperCreateOtherTest"
+            test "$rc" -eq 0
+            grep -qF 'OK (2 tests, 4 assertions)' /tmp/targets.log
+            grep -qE '<testcase name="testInFlightMeanwhile" [^>]*assertions="2"' /tmp/helper.xml
+          done
+          rc=0
+          ./counit -c phpunit.xml.dist --log-junit /tmp/helper.xml "$dir/HelperCreate" > /tmp/targets.log 2>&1 || rc=$?
+          test "$rc" -eq 0
+          grep -qF 'OK (6 tests, 13 assertions)' /tmp/targets.log
+          test "$(grep -cE '<testcase [^>]*assertions="2"' /tmp/helper.xml)" -eq 5
+          grep -qE '<testcase name="testHelperObjectCreatesAfterAYield" [^>]*assertions="3"' /tmp/helper.xml
+          # The handler verdict of such a coroutine has the same owner.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HelperCreateHandlerTest.php > /tmp/targets.log 2>&1 || rc=$?
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/targets.log
+          grep -qF 'HelperCreateHandlerTest::testHandlerLeaked' /tmp/targets.log
+          if grep -qF 'HelperCreateHandlerTest::testHandlerRestored' /tmp/targets.log; then exit 1; fi
+
       - name: Test Coverage Contribution Check
         # --require-coverage-contribution (PHPUnit 13.2 and later) flags a test whose coverage
         # window collected no executed line. Under Swoole that window closes at the first yield,
