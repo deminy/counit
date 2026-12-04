@@ -356,7 +356,24 @@ class TestCase extends BaseTestCase
                     // Throwable thrown there before the first yield errors the test
                     // synchronously; after a yield it is reported once the run has drained
                     // (see LateFailures).
-                    $this->invokeTestMethodWithCleanups($methodName, $testArguments);
+                    try {
+                        $this->invokeTestMethodWithCleanups($methodName, $testArguments);
+                    } catch (\Throwable $t) {
+                        // An expectation the body registered after its first yield is verified
+                        // here, where PHPUnit verifies one -- after the body and its cleanups,
+                        // ahead of the after-test hooks, which see a body that passed when its
+                        // expected exception came. A no-op for a body PHPUnit still waits for:
+                        // PHPUnit verifies that one. See LateExpectations.
+                        $t = LateExpectations::bodyFinished($this, $t);
+                        if ($t !== null) {
+                            throw $t;
+                        }
+                    }
+
+                    $unmet = LateExpectations::bodyFinished($this, null);
+                    if ($unmet !== null) {
+                        throw $unmet;
+                    }
 
                     // PHPUnit verifies a test's mocks between its test method -- which, under
                     // counit, includes tearDownCoroutine() and the Counit::defer() cleanups -- and
@@ -365,6 +382,13 @@ class TestCase extends BaseTestCase
                     // MockExpectations.
                     if ($createReturned && !$useNativeAfterHooks) { // @phpstan-ignore booleanAnd.leftAlwaysFalse
                         MockExpectations::verifyDeferred($this);
+
+                        // Then PHPUnit compares the output with an expectation, still ahead of
+                        // the after-test hooks; see LateExpectations.
+                        $unmet = LateExpectations::outputDue($this, false);
+                        if ($unmet !== null) {
+                            throw $unmet;
+                        }
                     }
                 } catch (\Throwable $t) {
                     $bodyThrowable = $t;

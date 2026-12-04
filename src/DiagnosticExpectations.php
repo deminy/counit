@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\TestCase as BaseTestCase;
 
 /**
@@ -57,6 +58,120 @@ final class DiagnosticExpectations
     public static function isRegisteredFor(BaseTestCase $test): bool
     {
         return self::probe($test, 'deprecation') || self::probe($test, 'error-log');
+    }
+
+    /**
+     * PHPUnit's check of the messages the test expects, for a body PHPUnit no longer waits for
+     * (see LateExpectations), against the deprecations counit saw the test trigger after its
+     * first yield. PHPUnit's own collector cannot be used there: it is emptied whenever another
+     * test starts. Nothing happens for a test without such an expectation.
+     *
+     * @param list<string> $triggered
+     *
+     * @throws ExpectationFailedException
+     */
+    public static function verifyDeprecations(BaseTestCase $test, array $triggered): void
+    {
+        self::$probes['deprecation'] ??= self::resolve('deprecation');
+
+        foreach (self::$probes['deprecation'] as $index => [$holder, $property]) {
+            try {
+                $object   = $holder === null ? $test : $holder->getValue($test);
+                $expected = is_object($object) ? $property->getValue($object) : [];
+            } catch (\Throwable) {
+                continue;
+            }
+
+            // The first property holds the literal messages, the second the regular expressions.
+            foreach (is_array($expected) ? $expected : [] as $message) {
+                if (!is_string($message)) {
+                    continue;
+                }
+
+                $test->addToAssertionCount(1);
+
+                $met = false;
+                foreach ($triggered as $deprecation) {
+                    $met = $met || ($index === 0 ? $deprecation === $message : @preg_match($message, $deprecation) > 0);
+                }
+
+                if (!$met) {
+                    $format = $index === 0
+                        ? 'Expected deprecation with message "%s" was not triggered'
+                        : 'Expected deprecation with message matching regular expression "%s" was not triggered';
+
+                    throw new ExpectationFailedException(sprintf($format, $message));
+                }
+            }
+        }
+    }
+
+    /**
+     * PHPUnit's check that error_log() was called, for a body PHPUnit no longer waits for.
+     * Possible only where PHPUnit starts the capture when expectErrorLog() is called (as of
+     * 13.3): before that it captured every test from start to finish and stopped at the body's
+     * first yield, so nothing tells what a later expectErrorLog() call would have seen, and the
+     * expectation stays unverified. Nothing happens for a test without the expectation.
+     *
+     * @throws \Throwable PHPUnit's "error_log() was not called" failure
+     */
+    public static function verifyErrorLog(BaseTestCase $test): void
+    {
+        $capture = self::errorLogCapture($test);
+
+        if ($capture !== null) {
+            (self::captureMethod($test, $capture, 'verify') ?? static function (): void {})();
+        }
+    }
+
+    /**
+     * Ends the capture a late expectErrorLog() call started: PHPUnit ends a test's capture when
+     * the test method returns, which was at the first yield, so this one would otherwise swallow
+     * every error_log() call of the rest of the run.
+     */
+    public static function stopErrorLogCapture(BaseTestCase $test): void
+    {
+        try {
+            $capture = self::errorLogCapture($test);
+
+            if ($capture !== null) {
+                (self::captureMethod($test, $capture, 'stop') ?? static function (): void {})();
+            }
+        } catch (\Throwable) {
+            // Nothing to end.
+        }
+    }
+
+    /**
+     * The method of PHPUnit's capture object, or null when it has moved. If the test expects an
+     * error_log() call then, the expectation stays unverified and its capture open, as both were
+     * before counit verified late expectations at all, and a notice says so.
+     */
+    private static function captureMethod(BaseTestCase $test, object $capture, string $method): ?\Closure
+    {
+        if (method_exists($capture, $method)) {
+            return $capture->{$method}(...);
+        }
+
+        if (self::probe($test, 'error-log')) {
+            Helper::notice('error-log-capture', 'could not reach PHPUnit\'s error-log capture (PHPUnit\'s internals have changed); an expectErrorLog() call made after the test\'s first yield is not verified, and the error_log() output of the tests after it is not printed.');
+        }
+
+        return null;
+    }
+
+    /**
+     * The object that holds the test's error-log capture, or null where the state is TestCase's
+     * own (before PHPUnit 13.3) or cannot be read.
+     */
+    private static function errorLogCapture(BaseTestCase $test): ?object
+    {
+        self::$probes['error-log'] ??= self::resolve('error-log');
+
+        $holder = self::$probes['error-log'][0][0] ?? null;
+        $object = $holder?->getValue($test);
+
+        return is_object($object) ? $object : null;
     }
 
     /**

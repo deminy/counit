@@ -42,6 +42,13 @@ final class OutputCapture
 
     private static int $nextHandle = 0;
 
+    /**
+     * Per ID of a coroutine with an open capture: the capture's handle.
+     *
+     * @var array<int, int>
+     */
+    private static array $handles = [];
+
     private static ?bool $retainsFlushedOutput = null;
 
     /**
@@ -102,8 +109,9 @@ final class OutputCapture
             self::$retainsFlushedOutput = class_exists(OutputBuffer::class);
         }
 
-        $handle                  = self::$nextHandle++;
-        self::$captures[$handle] = ['sink' => '', 'level' => 0];
+        $handle                             = self::$nextHandle++;
+        self::$captures[$handle]            = ['sink' => '', 'level' => 0];
+        self::$handles[self::coroutineId()] = $handle;
 
         if (self::$retainsFlushedOutput) {
             ob_start(static function (string $buffer, int $phase) use ($handle): string {
@@ -126,6 +134,30 @@ final class OutputCapture
     }
 
     /**
+     * What the buffer start() opened has captured so far; the buffer stays open. Empty when the
+     * body left the coroutine's buffer stack off its level (see stop()).
+     */
+    public static function contents(int $handle): string
+    {
+        if (!isset(self::$captures[$handle]) || ob_get_level() !== self::$captures[$handle]['level']) {
+            return '';
+        }
+
+        return self::$captures[$handle]['sink'] . ob_get_contents();
+    }
+
+    /**
+     * The same for the buffer start() opened in the coroutine that is running, for a caller that
+     * does not hold the handle. Empty when there is none.
+     */
+    public static function contentsOfCoroutine(): string
+    {
+        $handle = self::$handles[self::coroutineId()] ?? null;
+
+        return $handle === null ? '' : self::contents($handle);
+    }
+
+    /**
      * Closes the buffer start() opened.
      *
      * @return array{0: string, 1: int} the captured output, and how far the body left this
@@ -138,6 +170,8 @@ final class OutputCapture
      */
     public static function stop(int $handle): array
     {
+        unset(self::$handles[self::coroutineId()]);
+
         $level = self::$captures[$handle]['level'] ?? ob_get_level();
         $delta = ob_get_level() - $level;
 
@@ -202,5 +236,13 @@ final class OutputCapture
         for ($i = 0; $i < $delta; $i++) {
             ob_start();
         }
+    }
+
+    private static function coroutineId(): int
+    {
+        // The is_int() check exists for PHPStan only: swoole/ide-helper types getCid() as mixed.
+        $cid = extension_loaded('swoole') ? \Swoole\Coroutine::getCid() : -1;
+
+        return is_int($cid) ? $cid : -1;
     }
 }

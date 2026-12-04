@@ -210,7 +210,17 @@ class Counit
                 $bodyThrew = false;
 
                 try {
-                    $callable();
+                    try {
+                        $callable();
+                    } catch (\Throwable $e) {
+                        // An expectation the body registered after its first yield decides what
+                        // its Throwable means; see LateExpectations. A no-op for a body PHPUnit
+                        // still waits for: PHPUnit verifies that one.
+                        $e = $caller instanceof TestCase ? LateExpectations::bodyFinished($caller, $e) : $e;
+                        if ($e !== null) {
+                            throw $e;
+                        }
+                    }
                 } catch (\Throwable $e) {
                     // A second SIGINT ends the run right here; see Signals.
                     Signals::honorExit($e);
@@ -236,7 +246,20 @@ class Counit
                     $cleanupThrew = false;
 
                     try {
-                        self::runDeferred(self::currentCoroutineId());
+                        try {
+                            self::runDeferred(self::currentCoroutineId());
+                        } catch (\Throwable $e) {
+                            // Blocking mode runs the cleanups inside the test method, so what one
+                            // of them throws after a body that returned is what the test method
+                            // threw: an expectation registered after the first yield decides
+                            // what it means, as for the body's own Throwable above.
+                            if (!$bodyThrew && $caller instanceof TestCase) {
+                                $e = LateExpectations::bodyFinished($caller, $e);
+                            }
+                            if ($e !== null) {
+                                throw $e;
+                            }
+                        }
                     } catch (\Throwable $e) {
                         $cleanupThrew = true;
 
@@ -269,6 +292,10 @@ class Counit
                         }
                     }
 
+                    // Whether the test expects the output of this coroutine, which is then not
+                    // printed; see LateExpectations.
+                    $outputExpected = false;
+
                     // A verdict PHPUnit no longer waits for never reaches the test's
                     // onNotSuccessfulTest(); see NotSuccessfulHook.
                     if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
@@ -280,6 +307,19 @@ class Counit
                         // mode. A no-op for an automatic-approach test, which has verified them
                         // before its after-test hooks (see TestCase::invokeTestMethod()). A
                         // failed verification is reported as the body's own failure.
+                        // The expectations a body that returned has registered since its first
+                        // yield come first, as under PHPUnit: the error log, the exception that
+                        // never came, the deprecations. After the cleanups, like the mocks, and
+                        // to no effect when a Throwable has been verified above. See
+                        // LateExpectations.
+                        if (!$bodyThrew && !$cleanupThrew) {
+                            $unmet = LateExpectations::bodyFinished($caller, null);
+                            if ($unmet !== null) {
+                                $bodyThrew = true;
+                                self::deferBodyThrowable($caller, $testValueObject, $description, $unmet);
+                            }
+                        }
+
                         if (!$bodyThrew && !$cleanupThrew) {
                             try {
                                 MockExpectations::verifyDeferred($caller);
@@ -287,6 +327,25 @@ class Counit
                                 $bodyThrew = true;
                                 self::deferBodyThrowable($caller, $testValueObject, $description, $e);
                             }
+                        }
+
+                        // PHPUnit compares a test's output with an expectation when the test
+                        // method has returned and its mocks are verified; for an expectation
+                        // registered after the first yield that is now (an automatic-approach
+                        // test has done so before its after-test hooks). Not for a test that
+                        // failed, as under PHPUnit. When the comparison had to wait for another
+                        // coroutine of the test, the last one to finish makes it. See
+                        // LateExpectations.
+                        $unmet = LateExpectations::outputDue($caller, $bodyThrew || $cleanupThrew);
+                        if ($unmet !== null) {
+                            $bodyThrew = true;
+                            self::deferBodyThrowable($caller, $testValueObject, $description, $unmet);
+                        }
+
+                        [$outputExpected, $unmet] = LateExpectations::coroutineFinished($caller, OutputCapture::contents($obHandle), $bodyThrew || $cleanupThrew);
+                        if ($unmet !== null) {
+                            $bodyThrew = true;
+                            self::deferBodyThrowable($caller, $testValueObject, $description, $unmet);
                         }
 
                         MockExpectations::coroutineFinished($caller, $bodyThrew || $cleanupThrew);
@@ -316,8 +375,10 @@ class Counit
                     // output can only go where it went before this fix -- straight to the
                     // terminal, just in one batch instead of interleaved.
                     if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
-                        OutputCapture::printLate($capturedOutput);
-                        OutputCapture::recordLate($testValueObject, $capturedOutput);
+                        if (!$outputExpected) { // @phpstan-ignore booleanNot.alwaysTrue
+                            OutputCapture::printLate($capturedOutput);
+                            OutputCapture::recordLate($testValueObject, $capturedOutput);
+                        }
                         $capturedOutput = '';
                     }
 
@@ -440,6 +501,12 @@ class Counit
                     $onJoin();
                 }
 
+                // PHPUnit verifies the test's expectations after this body; its coroutines that
+                // are still in flight must not do so again. See LateExpectations.
+                if ($caller instanceof TestCase) {
+                    LateExpectations::joined($caller);
+                }
+
                 $joining = true;
                 // What the body leaves on the handler stacks is PHPUnit's to judge, after the
                 // rest of this test; see HandlerIsolation::joining().
@@ -486,6 +553,12 @@ class Counit
             // by reference from inside the coroutine.
             if (!$finished) {
                 self::creditCaller($caller, $count);
+
+                // PHPUnit is about to verify the expectations the body has registered so far;
+                // one it registers from here on is verified when the body ends.
+                if ($caller instanceof TestCase && is_int($id)) {
+                    LateExpectations::watch($caller, $id);
+                }
             }
 
             return ($id !== false) ? $id : -1; // @phpstan-ignore return.type

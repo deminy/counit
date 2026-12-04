@@ -428,6 +428,103 @@ jobs:
           if grep -qF 'log line' /tmp/diag-expect.err; then exit 1; fi
           if grep -qF 'counit notice' /tmp/diag-expect.err; then exit 1; fi
 
+      - name: Test Expectations Registered After The First Yield
+        # PHPUnit verifies an expectation when the test method returns -- under counit, at the
+        # body's first yield. One registered only after that yield (fetch a fixture, then
+        # expectException(), then make the call that must throw) did not exist yet and was never
+        # verified: a test whose expected exception never came, whose output differed or whose
+        # deprecation was never triggered passed, and an expected exception that did come was
+        # reported as the test's error. counit now makes PHPUnit's verification when the body
+        # ends (see LateExpectations), in both approaches: the fixtures' seven unmet expectations
+        # are the only failures. Identical with and without Swoole. The manual fixture has one
+        # test more: a second create() call that is joined, whose expectations PHPUnit verifies
+        # and the first coroutine must not verify again. Among the tests that must pass: an
+        # expected exception thrown by a Counit::defer() cleanup, a deprecation triggered before
+        # the first yield, and expectations registered in tearDown(), which PHPUnit never verifies.
+        run: |
+          for target in LateExpectationTest LateExpectationManualTest; do
+            summary='Tests: 16, Assertions: 38, Failures: 7.'
+            if [ "$target" = LateExpectationManualTest ]; then summary='Tests: 17, Assertions: 43, Failures: 7.'; fi
+            rc=0
+            ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/late-expect.log 2> /tmp/late-expect.err || rc=$?
+            cat /tmp/late-expect.log /tmp/late-expect.err
+            test "$rc" -eq 1
+            grep -qF "$summary" /tmp/late-expect.log
+            grep -qF 'Failed asserting that exception of type "RuntimeException" is thrown.' /tmp/late-expect.log
+            grep -qF 'Failed asserting that exception of type "LogicException" matches expected exception "RuntimeException"' /tmp/late-expect.log
+            grep -qF "+'actual'" /tmp/late-expect.log
+            grep -qF 'Expected deprecation with message "deprecation that is never triggered" was not triggered' /tmp/late-expect.log
+            grep -qF 'Expected deprecation with message "deprecation missing beside the exception" was not triggered' /tmp/late-expect.log
+            if grep -qF 'deprecation before the first yield' /tmp/late-expect.log; then exit 1; fi
+            if grep -qE 'JoinedSecondCoroutine|ADeferredCleanup|ExpectationsOfTearDown|never compared' /tmp/late-expect.log; then exit 1; fi
+            # Expected output is not printed, and no fallback is announced.
+            if grep -qF 'early late' /tmp/late-expect.log; then exit 1; fi
+            if grep -qF 'counit notice' /tmp/late-expect.err; then exit 1; fi
+          done
+          # A late expectErrorLog() can be verified where the call itself starts PHPUnit's capture
+          # (as of PHPUnit 13.3). The capture is ended as well: left open, it swallowed the
+          # error_log() line of the third test, which belongs on STDERR.
+          if php -r 'require "vendor/autoload.php"; exit(class_exists(PHPUnit\Framework\TestCase\ErrorLogCapture::class) ? 0 : 1);'; then
+            for target in LateErrorLogExpectationTest LateErrorLogExpectationManualTest; do
+              rc=0
+              ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/late-expect.log 2> /tmp/late-expect.err || rc=$?
+              cat /tmp/late-expect.log /tmp/late-expect.err
+              test "$rc" -eq 1
+              grep -qF 'Tests: 3, Assertions: 4, Failures: 1.' /tmp/late-expect.log
+              grep -qF 'error_log() was not called' /tmp/late-expect.log
+              grep -qF 'line for the error log' /tmp/late-expect.err
+              if grep -qF 'late log line' /tmp/late-expect.err; then exit 1; fi
+              if grep -qF 'counit notice' /tmp/late-expect.err; then exit 1; fi
+            done
+          fi
+          # Fail-soft: expectation state counit cannot read is announced, by each probe once and
+          # through Helper::notice() (the silencing hint), and reads as "no expectation".
+          php -r 'namespace PHPUnit\Framework { abstract class TestCase {
+              public function expectsOutput(): bool { return true; }
+              public function expectUserDeprecationMessage(string $message): void {}
+              public function expectErrorLog(): void {} } }
+            namespace { require "vendor/autoload.php";
+              $test = new class extends \PHPUnit\Framework\TestCase {};
+              foreach ([1, 2] as $round) {
+                $seen = \Deminy\Counit\ExceptionExpectations::isRegisteredFor($test)
+                  || \Deminy\Counit\ExceptionExpectations::shouldBeVerifiedFor($test, new \RuntimeException())
+                  || \Deminy\Counit\DiagnosticExpectations::isRegisteredFor($test)
+                  || \Deminy\Counit\OutputExpectations::verifyLate($test, "output");
+              }
+              exit($seen ? 1 : 0); }' 2> /tmp/late-notice.err
+          test "$(grep -cF 'counit notice:' /tmp/late-notice.err)" -eq 4
+          for state in 'exception-expectation state' 'deprecation expectation state' 'error-log expectation state' 'output-expectation state'; do
+            test "$(grep -cF "counit notice: could not inspect PHPUnit's ${state}" /tmp/late-notice.err)" -eq 1
+          done
+          test "$(grep -cF 'Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' /tmp/late-notice.err)" -eq 4
+          # An expectation whose state can be read but whose verification has moved stays
+          # unverified, as it was: the Throwable remains the test's error, and a notice says so.
+          php -r 'namespace PHPUnit\Framework { abstract class TestCase { private object $exceptionExpectation;
+              public function __construct() { $this->exceptionExpectation = new class {
+                public function shouldBeVerifiedFor(\Throwable $t): bool { return true; } }; } } }
+            namespace { require "vendor/autoload.php";
+              $test = new class extends \PHPUnit\Framework\TestCase {};
+              exit(\Deminy\Counit\ExceptionExpectations::shouldBeVerifiedFor($test, new \RuntimeException()) ? 1 : 0); }' 2> /tmp/late-notice.err
+          test "$(grep -cF "counit notice: could not reach PHPUnit's exception-expectation verification" /tmp/late-notice.err)" -eq 1
+          # The same for an error-log capture whose methods have moved, and for the collector the
+          # deprecations of before the first yield are read from: one notice each.
+          php -r 'namespace PHPUnit\Framework { final class Capture { public bool $expectErrorLog = true; }
+            abstract class TestCase { private Capture $errorLogCapture;
+              public function __construct() { $this->errorLogCapture = new Capture(); }
+              public function expectErrorLog(): void {}
+              public function valueObjectForEvents(): object { return new class { public function id(): string { return "t"; } }; } } }
+            namespace PHPUnit\Runner\DeprecationCollector { final class Facade {} }
+            namespace { require "vendor/autoload.php";
+              $test = new class extends \PHPUnit\Framework\TestCase {};
+              foreach ([1, 2] as $round) {
+                \Deminy\Counit\DiagnosticExpectations::verifyErrorLog($test);
+                \Deminy\Counit\DiagnosticExpectations::stopErrorLogCapture($test);
+                \Deminy\Counit\LateExpectations::watch($test, $round);
+              } }' 2> /tmp/late-notice.err
+          test "$(grep -cF 'counit notice:' /tmp/late-notice.err)" -eq 2
+          test "$(grep -cF "counit notice: could not reach PHPUnit's error-log capture" /tmp/late-notice.err)" -eq 1
+          test "$(grep -cF "counit notice: could not read PHPUnit's deprecation collector" /tmp/late-notice.err)" -eq 1
+
       - name: Test Time Limit Enforcement
         # --enforce-time-limit used to measure only up to a test's first yield under Swoole (an
         # over-limit test simply passed), and the SIGALRM php-invoker arms could outlive a joined

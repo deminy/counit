@@ -167,6 +167,10 @@ final class CounitExtension implements Extension
             // yield, which PHPUnit's own converting handler no longer sees; see Diagnostics.
             Diagnostics::initialize();
 
+            // The deprecations a test triggers after its first yield, for an expectation it
+            // registers there; see LateExpectations.
+            LateExpectations::register($facade);
+
             // A #[Retry] test waits for the tests in flight before its first attempt; see
             // VerdictSequencing.
             VerdictSequencing::registerRetryBarrier($facade);
@@ -311,6 +315,7 @@ final class CounitExtension implements Extension
 
                     Counit::recordEmittedAssertionCount($test->id(), $event->numberOfAssertionsPerformed());
                     Attribution::testFinished($test->id());
+                    LateExpectations::testFinished($test->id());
                     UselessTests::record($test);
                     HandlerIsolation::record($test);
 
