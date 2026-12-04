@@ -169,9 +169,12 @@ final class CoroutineGroup
     {
         $scheduler = new Scheduler();
         $thrown    = null;
+        // Each callable runs on a call stack of its own; its outermost frame carries the calling
+        // test, for PHPUnit to find it there. See Diagnostics::onStackOf().
+        $test = Diagnostics::testOnCallStack();
 
         foreach ($callables as $callable) {
-            $scheduler->add(static function () use ($callable, &$thrown): void {
+            $scheduler->add(Diagnostics::onStackOf($test, function () use ($callable, &$thrown): void {
                 try {
                     $callable();
                 } catch (\Throwable $e) {
@@ -179,7 +182,7 @@ final class CoroutineGroup
                         $thrown = $e;
                     }
                 }
-            });
+            }));
         }
 
         $scheduler->start();
@@ -243,11 +246,17 @@ final class CoroutineGroup
         // directly: as of Swoole 6.3 a new coroutine no longer inherits it (see Counit::create()).
         $errorReporting = error_reporting();
 
+        // Each callable runs on a call stack of its own; its outermost frame carries the calling
+        // test, for PHPUnit to find it there, and what it triggers after a yield is converted
+        // like a diagnostic of the test's own coroutine. See Diagnostics::onStackOf().
+        $test = Diagnostics::testOnCallStack();
+
         $cids = [];
 
         foreach ($callables as $callable) {
-            $cids[] = Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
+            $cids[] = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $test, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
+                Diagnostics::coroutineStarted($test);
                 try {
                     $callable();
                 } catch (\Throwable $e) {
@@ -255,9 +264,10 @@ final class CoroutineGroup
                         $thrown = $e;
                     }
                 } finally {
+                    Diagnostics::coroutineFinished();
                     $waitGroup->done();
                 }
-            });
+            }));
         }
 
         try {

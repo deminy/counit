@@ -1303,7 +1303,7 @@ jobs:
         # lowers a count without failing the run -- so the exact blocking-mode summaries are
         # asserted, identical with and without Swoole, plus the absence of raw diagnostic text.
         run: |
-          for target in PostYieldDiagnosticsTest PostYieldDiagnosticsManualTest PostYieldDiagnosticsAttributionTest; do
+          for target in PostYieldDiagnosticsTest PostYieldDiagnosticsManualTest PostYieldDiagnosticsAttributionTest CallStackTest CallStackManualTest; do
             rc=0
             ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/diag.log 2> /tmp/diag.err || rc=$?
             cat /tmp/diag.log /tmp/diag.err
@@ -1317,8 +1317,37 @@ jobs:
               PostYieldDiagnosticsTest)            grep -qF 'Tests: 6, Assertions: 6, Warnings: 2, Deprecations: 2, Notices: 1.' /tmp/diag.log ;;
               PostYieldDiagnosticsManualTest)      grep -qF 'Tests: 2, Assertions: 2, Warnings: 1, Deprecations: 1.' /tmp/diag.log ;;
               PostYieldDiagnosticsAttributionTest) grep -qF 'Tests: 2, Assertions: 2, Deprecations: 1.' /tmp/diag.log ;;
+              CallStackTest)                       grep -qF 'Tests: 5, Assertions: 11, Warnings: 1, Deprecations: 3, Notices: 1.' /tmp/diag.log ;;
+              CallStackManualTest)                 grep -qF 'Tests: 6, Assertions: 8, Warnings: 1, Deprecations: 2, Notices: 1.' /tmp/diag.log ;;
             esac
           done
+          # PHPUnit looks for the test on the call stack, and a coroutine has one of its own: a
+          # callable that is not a closure created in the test method (a first-class callable, a
+          # callable array, an invokable object, a static closure) left no test on it. The test
+          # then errored with NoTestCaseObjectOnCallStackException for a diagnostic before the
+          # first yield (and for a mock's parameter rule), and a diagnostic after it was dropped.
+          # counit's own outermost frame carries the test now (see Diagnostics::onStackOf()):
+          # the summaries above are blocking mode's, each diagnostic is listed under its test,
+          # the JUnit report has no error, and --fail-on-deprecation gives blocking's exit code.
+          for target in CallStackTest CallStackManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist --display-deprecations --display-warnings --display-notices --log-junit /tmp/diag-stack.xml "tests/regression/${target}.php" > /tmp/diag-stack.log 2> /dev/null || rc=$?
+            cat /tmp/diag-stack.log
+            test "$rc" -eq 0
+            if grep -qF 'NoTestCaseObjectOnCallStackException' /tmp/diag-stack.log; then exit 1; fi
+            if grep -qE '<(error|failure)' /tmp/diag-stack.xml; then exit 1; fi
+            grep -qF 'errors="0"' /tmp/diag-stack.xml
+            grep -qF 'deprecation before the first yield' /tmp/diag-stack.log
+            grep -qF 'deprecation after the first yield' /tmp/diag-stack.log
+            grep -qF 'warning after the first yield' /tmp/diag-stack.log
+            grep -qF 'notice from an invokable object' /tmp/diag-stack.log
+            grep -qF "${target}::testCoroutineGroup" /tmp/diag-stack.log
+            rc=0; ./counit -c phpunit.xml.dist --fail-on-deprecation "tests/regression/${target}.php" > /dev/null 2>&1 || rc=$?; test "$rc" -eq 1
+          done
+          grep -qF 'CallStackManualTest::testFirstClassCallableBeforeYield' /tmp/diag-stack.log
+          grep -qF 'CallStackManualTest::testFirstClassCallableAfterYield' /tmp/diag-stack.log
+          grep -qF 'CallStackManualTest::testCallableArrayAfterYield' /tmp/diag-stack.log
+          grep -qF 'CallStackManualTest::testJoinedInvokableObject' /tmp/diag-stack.log
           # The late diagnostics appear in the listings with their real messages, the baseline
           # captures them, and the --fail-on-* exit codes are exact in both modes.
           # Each test's progress marker says what it triggered, also after its first yield (there

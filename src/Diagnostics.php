@@ -266,6 +266,49 @@ final class Diagnostics
     }
 
     /**
+     * The closure a coroutine of counit's starts with, bound to the test it runs for.
+     *
+     * PHPUnit finds "the current test" by walking the call stack for a frame whose object is a
+     * TestCase (PHPUnit\Util\Test::currentTestCase()): its error handler does, for every
+     * deprecation, warning and notice, and so do a mock's parameter rule (with()), the
+     * closure-comparison warning and a PHPUnit deprecation triggered without a test. A coroutine
+     * has a call stack of its own, which starts at the closure counit hands to Swoole -- a frame
+     * without an object. PHPUnit then found a test only where the callable itself is a closure
+     * created in a test method; for any other callable (a first-class callable, a callable string
+     * or array, an invokable object, a static closure, a closure of another object) it threw
+     * NoTestCaseObjectOnCallStackException: the test errored for a diagnostic triggered before
+     * the first yield, and the diagnostic was dropped for one triggered after it.
+     *
+     * Bound to the test, counit's own frame is the one PHPUnit finds, whatever the callable is.
+     * Only the frame's object changes: the closure keeps its scope, the callable is called as
+     * before with its own $this, and no frame is added to a stack trace. Nothing of PHPUnit's is
+     * reflected or re-implemented.
+     *
+     * Not covered: a coroutine a test starts itself (go(), Swoole\Coroutine::create()) with a
+     * callable that is not a closure created in a test method. counit owns no frame of it.
+     */
+    public static function onStackOf(?PHPUnitTestCase $test, \Closure $coroutine): \Closure
+    {
+        return $test === null ? $coroutine : (\Closure::bind($coroutine, $test) ?? $coroutine);
+    }
+
+    /**
+     * The test PHPUnit would find on the current call stack. For a coroutine started where no
+     * test object is the caller -- a nested Counit::create() in a static context, a
+     * CoroutineGroup -- this is the test whose coroutine starts it.
+     */
+    public static function testOnCallStack(): ?PHPUnitTestCase
+    {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if (($frame['object'] ?? null) instanceof PHPUnitTestCase) {
+                return $frame['object'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The coroutine PHPUnit runs on is about to yield, so test coroutines are about to run with
      * no converting handler of PHPUnit's on the stack: put counit's there. Called from
      * Attribution::suspended() and around the end-of-run drain loop.

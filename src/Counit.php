@@ -201,10 +201,14 @@ class Counit
             // A no-op on older Swoole releases, where the level is shared.
             $errorReporting = error_reporting();
 
-            $id = Coroutine::create(function () use ($callable, $caller, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
+            // The coroutine's outermost frame carries the test, for PHPUnit to find it on the
+            // call stack; see Diagnostics::onStackOf().
+            $test = $caller instanceof TestCase ? $caller : Diagnostics::testOnCallStack();
+
+            $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
                 error_reporting($errorReporting);
                 Attribution::coroutineStarted($testId);
-                Diagnostics::coroutineStarted($caller);
+                Diagnostics::coroutineStarted($test);
                 HandlerIsolation::sliceStarted();
                 $obHandle  = OutputCapture::start();
                 $bodyThrew = false;
@@ -392,7 +396,7 @@ class Counit
                     Diagnostics::coroutineFinished();
                     $done->push(true);
                 }
-            });
+            }));
 
             // The coroutine ended the process before its first yield: this one leaves too.
             Helper::leaveSchedulerIfEnding();
@@ -735,10 +739,13 @@ class Counit
         // The body starts with its creator's error_reporting() level; see create().
         $errorReporting = error_reporting();
 
-        $id = Coroutine::create(function () use ($callable, $caller, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+        // See create(): the frame that carries the test.
+        $test = $caller instanceof TestCase ? $caller : Diagnostics::testOnCallStack();
+
+        $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
             error_reporting($errorReporting);
             Attribution::coroutineStarted($testId);
-            Diagnostics::coroutineStarted($caller);
+            Diagnostics::coroutineStarted($test);
             HandlerIsolation::sliceStarted();
             $obHandle = OutputCapture::start();
 
@@ -769,7 +776,7 @@ class Counit
                 Diagnostics::coroutineFinished();
                 $done->push(true);
             }
-        });
+        }));
 
         // See create(): the handlers of a body that yielded where counit cannot observe it.
         HandlerIsolation::adopt($id);
