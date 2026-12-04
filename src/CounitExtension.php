@@ -215,6 +215,7 @@ final class CounitExtension implements Extension
                         // only sees time-to-first-yield for a non-joined test); see
                         // Counit::recordTestStarting()/HistoryCorrector.
                         Counit::recordTestStarting($test->id());
+                        HistoryCorrector::rememberDuration($test);
 
                         // The barrier half of the #[BackupGlobals]/#[BackupStaticProperties]/
                         // #[WithEnvironmentVariable] support (see GlobalState): drain every

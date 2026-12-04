@@ -1820,6 +1820,29 @@ jobs:
                       : !isset($times[$prefix . "testSkippedBeforeYield"]))
               ));
           ' "$historyFile"
+          # A second run: the test-run history keeps the duration an earlier run measured for a
+          # test that is skipped now (5 seconds, written here). The test skipped after its first
+          # yield used to get the 0 seconds of that yield instead. The result cache times the
+          # skipped test again, as above.
+          php -r '
+              $history = json_decode((string) file_get_contents($argv[1]), true);
+              $history["times"]["Deminy\\Counit\\Tests\\LateSkipTest::testSkippedAfterYield"]  = 5.0;
+              $history["times"]["Deminy\\Counit\\Tests\\LateSkipTest::testSkippedBeforeYield"] = 5.0;
+              file_put_contents($argv[1], json_encode($history));
+          ' "$historyFile"
+          ./counit -c phpunit.xml.dist --cache-directory /tmp/history tests/regression/LateSkipTest.php > /dev/null 2> /tmp/history.err
+          cat "$historyFile" /tmp/history.err; echo
+          if grep -qF 'counit notice:' /tmp/history.err; then exit 1; fi
+          php -r '
+              require "vendor/autoload.php";
+              $handler       = "PHPUnit\\Runner\\TestRunHistory\\TestRunHistoryHandler";
+              $skipsAreTimed = !(class_exists($handler) && property_exists($handler, "testWasSkipped"));
+              $prefix = "Deminy\\Counit\\Tests\\LateSkipTest::";
+              $times  = json_decode((string) file_get_contents($argv[1]), true)["times"] ?? [];
+              $after  = $times[$prefix . "testSkippedAfterYield"] ?? 0;
+              $before = $times[$prefix . "testSkippedBeforeYield"] ?? 0;
+              exit((int) !($skipsAreTimed ? $after >= 1 && $after < 4 && $before < 4 : $after == 5 && $before == 5));
+          ' "$historyFile"
           php -r '
               $d = new DOMDocument();
               if (!$d->load("/tmp/history-junit.xml")) { fwrite(STDERR, "report not readable\n"); exit(1); }

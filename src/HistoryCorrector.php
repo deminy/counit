@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deminy\Counit;
 
+use PHPUnit\Event\Code\Test;
 use PHPUnit\Framework\IncompleteTest;
 use PHPUnit\Framework\TestStatus\TestStatus;
 
@@ -26,7 +27,9 @@ use PHPUnit\Framework\TestStatus\TestStatus;
  * history already carries the late verdicts -- all that is missing is a second persist(), which
  * is safe by design (the writer merges under an exclusive lock and tracks changed entries). The
  * times are overwritten from Counit's measured durations first (except, on the PHPUnit releases
- * that do not time a skipped test, for the tests that were skipped), and the
+ * that do not time a skipped test, for the tests that were skipped: those get back the duration
+ * an earlier run recorded, which PHPUnit replaced with the time to the first yield when the skip
+ * came after it -- see rememberDuration()), and the
  * prune-vs-plain persist choice mirrors the handler's own flag. A late skip or incomplete of a
  * test whose risky verdict was withdrawn (see SurplusRiskyVerdicts) is recorded as such, and the
  * entry of a passed test whose risky verdict was withdrawn is taken out.
@@ -39,47 +42,73 @@ use PHPUnit\Framework\TestStatus\TestStatus;
 final class HistoryCorrector
 {
     /**
+     * Test ID => the duration an earlier run recorded for the test. Null once it is known that
+     * nothing needs remembering (no history, or a PHPUnit release that times skipped tests).
+     *
+     * @var array<string, float>|null
+     */
+    private static ?array $earlierDurations = [];
+
+    /**
+     * What seam() found, kept for the next call.
+     *
+     * @var array{object, mixed, callable}|null
+     */
+    private static ?array $seam = null;
+
+    /**
+     * Remembers the duration the history holds for a test that is about to run; call before the
+     * test is prepared.
+     *
+     * The test-run history handler leaves a skipped test's duration alone, so that the one an
+     * earlier run measured is kept. A test that is skipped after its first yield looked finished
+     * and not skipped at that yield, and PHPUnit recorded the time to it (0 seconds) over the
+     * earlier duration; correct() puts the remembered one back. Without an earlier duration the
+     * 0-second entry stays where a blocking run writes none, which reads the same: PHPUnit takes
+     * a missing duration for 0.
+     */
+    public static function rememberDuration(Test $test): void
+    {
+        if (self::$earlierDurations === null) {
+            return;
+        }
+
+        try {
+            $seam = self::seam();
+            if ($seam === null || !(new \ReflectionObject($seam[0]))->hasProperty('testWasSkipped')) {
+                self::$earlierDurations = null;
+
+                return;
+            }
+
+            $time = [$seam[1], 'time'];
+            if (!is_callable($time)) {
+                throw new \UnexpectedValueException('The test-run history cannot be read.');
+            }
+
+            $earlier = $time($seam[2]($test));
+            if (is_float($earlier) && $earlier > 0.0) {
+                self::$earlierDurations[$test->id()] = $earlier;
+            }
+        } catch (\Throwable) {
+            self::$earlierDurations = null;
+            self::announceUncorrectedHistory();
+        }
+    }
+
+    /**
      * Re-persists the run's history with the late verdicts and measured durations; call from
      * ExecutionFinished, after the drain and after every late emit.
      */
     public static function correct(): void
     {
         try {
-            // PHPUnit 13 spells it "test run history"; PHPUnit 12.5 "result cache". Same shape:
-            // an abstract subscriber holding the handler, which holds the store. Class names as
-            // strings, since each version ships only its own set.
-            $subscriberClass = 'PHPUnit\Runner\TestRunHistory\Subscriber';
-            $storeProperty   = 'testRunHistory';
-            $idClass         = 'PHPUnit\Runner\TestRunHistory\TestRunHistoryId';
-            if (!class_exists($subscriberClass)) {
-                $subscriberClass = 'PHPUnit\Runner\ResultCache\Subscriber';
-                $storeProperty   = 'cache';
-                $idClass         = 'PHPUnit\Runner\ResultCache\ResultCacheId';
-            }
-            if (!class_exists($subscriberClass) || !class_exists($idClass)) {
-                return;
-            }
-
-            $idFactory = [$idClass, 'fromTest'];
-            // PHPStan resolves the installed PHPUnit's class pair and calls this check
-            // redundant; it guards the other version's pair, which this vendor tree cannot see.
-            if (!is_callable($idFactory)) { // @phpstan-ignore function.alreadyNarrowedType
-                return;
-            }
-
-            $handler = null;
-            foreach (JunitXmlCorrector::registeredSubscribers() as $subscriber) {
-                if ($subscriber instanceof $subscriberClass) {
-                    $handler = (new \ReflectionProperty($subscriberClass, 'handler'))->getValue($subscriber);
-
-                    break;
-                }
-            }
-            if (!is_object($handler)) {
+            $seam = self::seam();
+            if ($seam === null) {
                 return; // No history/result cache configured for this run.
             }
+            [$handler, $store, $idFactory] = $seam;
 
-            $store   = (new \ReflectionProperty($handler, $storeProperty))->getValue($handler);
             $setTime = [$store, 'setTime'];
             $persist = [$store, 'persist'];
             if (!is_object($store) || !is_callable($setTime) || !is_callable($persist)) {
@@ -171,6 +200,11 @@ final class HistoryCorrector
                 if (is_callable($status)) {
                     $recorded = $status($id);
                     if ($recorded instanceof TestStatus && $recorded->isSkipped()) {
+                        $earlier = self::$earlierDurations[$duration['test']->id()] ?? null;
+                        if ($earlier !== null) {
+                            $setTime($id, $earlier);
+                        }
+
                         continue;
                     }
                 }
@@ -191,6 +225,54 @@ final class HistoryCorrector
             // PHPUnit's internals have changed; leave the file as PHPUnit wrote it.
             self::announceUncorrectedHistory();
         }
+    }
+
+    /**
+     * PHPUnit's history handler, its store and the factory of the store's test IDs; null when
+     * the run has no history. Throws when PHPUnit's internals are not as expected.
+     *
+     * @return array{object, mixed, callable}|null
+     */
+    private static function seam(): ?array
+    {
+        if (self::$seam !== null) {
+            return self::$seam;
+        }
+
+        // PHPUnit 13 spells it "test run history"; PHPUnit 12.5 "result cache". Same shape:
+        // an abstract subscriber holding the handler, which holds the store. Class names as
+        // strings, since each version ships only its own set.
+        $subscriberClass = 'PHPUnit\Runner\TestRunHistory\Subscriber';
+        $storeProperty   = 'testRunHistory';
+        $idClass         = 'PHPUnit\Runner\TestRunHistory\TestRunHistoryId';
+        if (!class_exists($subscriberClass)) {
+            $subscriberClass = 'PHPUnit\Runner\ResultCache\Subscriber';
+            $storeProperty   = 'cache';
+            $idClass         = 'PHPUnit\Runner\ResultCache\ResultCacheId';
+        }
+        if (!class_exists($subscriberClass) || !class_exists($idClass)) {
+            return null;
+        }
+
+        $idFactory = [$idClass, 'fromTest'];
+        // PHPStan resolves the installed PHPUnit's class pair and calls this check
+        // redundant; it guards the other version's pair, which this vendor tree cannot see.
+        if (!is_callable($idFactory)) { // @phpstan-ignore function.alreadyNarrowedType
+            return null;
+        }
+
+        foreach (JunitXmlCorrector::registeredSubscribers() as $subscriber) {
+            if ($subscriber instanceof $subscriberClass) {
+                $handler = (new \ReflectionProperty($subscriberClass, 'handler'))->getValue($subscriber);
+                if (!is_object($handler)) {
+                    return null;
+                }
+
+                return self::$seam = [$handler, (new \ReflectionProperty($handler, $storeProperty))->getValue($handler), $idFactory];
+            }
+        }
+
+        return null;
     }
 
     private static function announceUncorrectedHistory(): void
