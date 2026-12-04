@@ -60,10 +60,15 @@ use Swoole\Coroutine\Channel;
  * - A coroutine suspended in a call Swoole cannot cancel is aborted as soon as it reaches one it
  *   can. Coroutines the aborted test started itself are not aborted; the end-of-run drain waits
  *   for them.
- * - A second SIGINT makes PHPUnit call exit(), which Swoole turns into an exception inside a
- *   coroutine: the run does not end at once and without a summary, as it does in blocking mode.
- *   The same holds for PHPUnit 13.5 stopping a run whose aborted test is still running when the
- *   grace period after the time limit is over.
+ * - A second SIGINT makes PHPUnit's handler call exit(), which Swoole turns into an exception
+ *   inside a coroutine. It is honored where counit sees it -- in its own waits and at the top
+ *   of a test's coroutine (see Helper::endProcess()) -- and the process ends at once, as in
+ *   blocking mode. A body that catches \Throwable around the call it waits in can still
+ *   swallow it. In a run that is not joined no test is the running one for PHPUnit, so its
+ *   shutdown handler names none ("Premature end of PHP process", before PHPUnit 13.5).
+ * - PHPUnit 13.5 stops a run whose aborted test is still running two seconds after the time
+ *   limit, also with exit(): the exit code is the same, but before the exit PHPUnit prints the
+ *   result, which starts counit's end-of-run drain, and that waits for the test.
  * - The body is aborted with Swoole\Coroutine\CanceledException, not with the handler's
  *   exception: code that catches \Throwable sees that class, and a body that catches
  *   CanceledException itself and goes on is not reported as aborted.
@@ -126,6 +131,9 @@ final class Signals
                 }
 
                 break;
+            } catch (\Swoole\ExitException $e) {
+                // The handler ended the run; see awaitOthers().
+                Helper::endProcess($e->getStatus());
             } catch (\Throwable $e) {
                 // Also reached when this coroutine is itself a joined one that is being aborted
                 // (a nested join): the abort is passed on to the coroutine it waits for.
@@ -139,9 +147,44 @@ final class Signals
     }
 
     /**
+     * Waits, on the coroutine PHPUnit runs on, until no other coroutine is left: the end-of-run
+     * drain and the barrier in front of a test that must run alone (see Attribution). The wait
+     * wakes up every $tick seconds, so that PHP runs a pending signal handler and what it did is
+     * applied: an interrupt (see applyInterrupt()), or the end of the run -- PHPUnit's handler
+     * calls exit() for a second SIGINT, and as of PHPUnit 13.5 for a run that has not ended two
+     * seconds after its time limit. Swoole throws an exception for that exit(); it is thrown
+     * here, in counit's own code, where it can be honored (see Helper::endProcess()).
+     */
+    public static function awaitOthers(float $tick): void
+    {
+        try {
+            while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
+                Coroutine::sleep($tick);
+                self::applyInterrupt();
+            }
+        } catch (\Swoole\ExitException $e) {
+            Helper::endProcess($e->getStatus());
+        }
+    }
+
+    /**
+     * Honors the exit() of PHPUnit's SIGINT handler when the exception Swoole throws for it has
+     * unwound a test's coroutine instead of one of the waits above: the handler runs in whichever
+     * coroutine executes PHP code first, and that is the test's own when the signal arrives as
+     * its sleep or IO ends. Limited to an interrupted run, where the exit() is PHPUnit's; what an
+     * exit() a test calls itself does is left as it is.
+     */
+    public static function honorExit(\Throwable $thrown): void
+    {
+        if ($thrown instanceof \Swoole\ExitException && self::boundedWaits() && self::interrupted()) {
+            Helper::endProcess($thrown->getStatus());
+        }
+    }
+
+    /**
      * Ends the sleep every suspended coroutine is in, once, after PHPUnit noted that the run was
      * interrupted by SIGINT. Called from every wait of the coroutine PHPUnit runs on: the joins
-     * above and the drain loops of CounitExtension.
+     * and awaitOthers() above.
      */
     public static function applyInterrupt(): void
     {

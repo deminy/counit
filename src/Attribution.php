@@ -221,10 +221,7 @@ final class Attribution
     public static function awaitInFlightCoroutines(): void
     {
         self::suspended();
-        while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
-            Coroutine::sleep(0.01);
-            Signals::applyInterrupt();
-        }
+        Signals::awaitOthers(0.01);
         self::resumed();
     }
 

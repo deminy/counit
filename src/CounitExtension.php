@@ -359,11 +359,8 @@ final class CounitExtension implements Extension
                     TestDoxCorrector::begin();
                     Diagnostics::suspended();
                     Coverage::startDrainWindow();
-                    while (Coroutine::stats()['coroutine_num'] > 1) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
-                        Coroutine::sleep(0.2);
-                        // After SIGINT, tests end the sleep they are in; see Signals.
-                        Signals::applyInterrupt();
-                    }
+                    // After SIGINT, tests end the sleep they are in; see Signals.
+                    Signals::awaitOthers(0.2);
                     Coverage::stopDrainWindow();
                     Diagnostics::resumed();
 

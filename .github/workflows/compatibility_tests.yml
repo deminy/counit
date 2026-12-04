@@ -1533,8 +1533,8 @@ jobs:
             cat /tmp/sig.log /tmp/sig.err
             echo "exit code $rc after $elapsed seconds"
           }
-          # Runs "$@" in the background and sends it SIGINT two seconds after InterruptTest's
-          # third test has started.
+          # Runs "$@" in the background and sends it SIGINT two seconds after the fixture's
+          # third test has started -- and, with signals=2, once more two seconds later.
           interrupted() {
             local start=$SECONDS
             rc=0
@@ -1546,6 +1546,10 @@ jobs:
             done
             sleep 2
             kill -INT "$pid"
+            if [ "${signals:-1}" -eq 2 ]; then
+              sleep 2
+              kill -INT "$pid"
+            fi
             wait "$pid" || rc=$?
             elapsed=$((SECONDS - start))
             cat /tmp/sig.log /tmp/sig.err
@@ -1596,7 +1600,10 @@ jobs:
             # method and starts no further test.
             timed ./counit -c phpunit.xml.dist --timeout 2 tests/regression/RunTimeLimitGap
             test "$rc" -eq 124
-            test "$elapsed" -lt 10
+            # The run takes 5 seconds when the second class's test is aborted and 9 when it is
+            # not. PHPUnit's own time is checked: the seconds PHP needs to start and to load
+            # PHPUnit are not part of it, and they are many on a busy machine.
+            grep -qE '^Time: 00:0[0-7][.:]' /tmp/sig.log
             grep -qF 'The time limit of 2 seconds for the test run was exceeded.' /tmp/sig.log
             if newer 13.5.0; then
               grep -qF 'Tests: 1, Assertions: 1, Errors: 1.' /tmp/sig.log
@@ -1642,6 +1649,30 @@ jobs:
             if grep -qF 'Fatal error' /tmp/sig.log /tmp/sig.err; then exit 1; fi
             grep -qF 'Test execution was interrupted by a signal.' /tmp/sig.log
             grep -qF 'Tests: 2, Assertions: 2, Failures: 1.' /tmp/sig.log
+            # A second SIGINT, while the third test goes on after the first: PHPUnit's handler
+            # calls exit(), and the process ends at once and without a summary -- with exit code
+            # 2, or as of PHPUnit 13.5 with 130 and a line that says so. Swoole throws an
+            # exception for an exit() inside a coroutine: the run used to go on, into a crash
+            # block (exit code 255) or an errored test; see Helper::endProcess(). While a test
+            # is the one running for PHPUnit (blocking mode, or every test joined) the shutdown
+            # handler of PHPUnit before 13.5 names it.
+            twiceCode=2
+            if newer 13.5.0; then twiceCode=130; fi
+            for option in --stop-on-error ''; do
+              # shellcheck disable=SC2086
+              signals=2 interrupted ./counit -c phpunit.xml.dist $option tests/regression/InterruptTwiceTest.php
+              test "$rc" -eq "$twiceCode"
+              # Unfixed, the run that is not joined took the 19 seconds the third test has left.
+              test "$elapsed" -lt 15
+              if grep -qE '^(OK|Tests: )' /tmp/sig.log; then exit 1; fi
+              if grep -qF -e 'ExitException' -e 'An error occurred inside PHPUnit' /tmp/sig.log /tmp/sig.err; then exit 1; fi
+              if grep -qF 'the third test ran to its end' /tmp/sig.err; then exit 1; fi
+              if newer 13.5.0; then
+                grep -qF 'Test execution was interrupted by a second signal and ended at once.' /tmp/sig.log
+              elif [ -n "$option" ] || php -r 'exit(extension_loaded("swoole") ? 1 : 0);'; then
+                grep -qF 'Premature end of PHP process when running Deminy\Counit\Tests\InterruptTwiceTest::testThreeGoesOnAfterTheFirstSignal' /tmp/sig.log
+              fi
+            done
           fi
 
       - name: Test Command-Line Issues Are Reported Once

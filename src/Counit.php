@@ -212,6 +212,9 @@ class Counit
                 try {
                     $callable();
                 } catch (\Throwable $e) {
+                    // A second SIGINT ends the run right here; see Signals.
+                    Signals::honorExit($e);
+
                     $bodyThrew = true;
 
                     // PHPStan sees only the value $alreadyReturned holds when the closure is
@@ -665,6 +668,7 @@ class Counit
             try {
                 $result = $callable();
             } catch (\Throwable $e) {
+                Signals::honorExit($e);
                 $thrown = $e;
             } finally {
                 try {
