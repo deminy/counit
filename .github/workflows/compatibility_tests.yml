@@ -23,7 +23,7 @@ jobs:
         # A new series can change coroutine behavior counit relies on: Swoole 6.3 gave every
         # coroutine its own error_reporting() level, which "swoole-stable" alone only showed once
         # 6.3.0 was out, and then hid every older series.
-        swoole: ["6.3", "6.2", "6.1", "5.1", ""]
+        swoole: ["6.3", "6.2", "6.1", "6.0", "5.1", ""]
         exclude:
           # Swoole 5.1 does not support PHP 8.4, which PHPUnit 13 needs.
           - {phpunit: "~13.0.0", swoole: "5.1"}
@@ -1837,8 +1837,11 @@ jobs:
         # owns now wake up to let the handler run, then abort the joined coroutine or, after
         # SIGINT, end the sleep (see Signals). Summary, exit code and STDERR are identical with
         # and without Swoole, and every run must end long before the sleep does. Aborting needs
-        # Swoole 6.1+: on Swoole 5.1 only the summary is asserted. The --timeout and SIGINT legs
-        # are feature-detected (PHPUnit 12.5 has neither; before 13.2 SIGINT ends the process).
+        # Swoole 6.1+: on an older Swoole only the summary of the --enforce-time-limit leg is
+        # asserted, and the --timeout and SIGINT legs are left out (there the waits are what they
+        # were, so a limit or a signal takes effect when the sleep returns; PHPUnit 13 meets such
+        # a Swoole as 6.0 only). The --timeout and SIGINT legs are feature-detected as well
+        # (PHPUnit 12.5 has neither; before 13.2 SIGINT ends the process).
         run: |
           php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
           # Runs "$@" with its output in /tmp/sig.log and /tmp/sig.err; sets rc and elapsed.
@@ -1888,7 +1891,7 @@ jobs:
           if grep -qF 'the body went on after the sleep' /tmp/sig.err; then exit 1; fi
           if [ "$aborts" -eq 1 ]; then test "$elapsed" -lt 10; fi
 
-          if ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
+          if [ "$aborts" -eq 1 ] && ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
             # --timeout: a test in a hooked sleep (both approaches), a test whose
             # CoroutineGroup::run() callables are, a test that never yields, and the first
             # together with --stop-on-failure. The test is aborted at the limit, its finally
@@ -1935,7 +1938,7 @@ jobs:
             grep -qF 'Tests: 1, Assertions: 2, Failures: 1.' /tmp/sig.log
           fi
 
-          if grep -qF 'registerInterruptHandler' vendor/phpunit/phpunit/src/TextUI/Application.php; then
+          if [ "$aborts" -eq 1 ] && grep -qF 'registerInterruptHandler' vendor/phpunit/phpunit/src/TextUI/Application.php; then
             # SIGINT while the third test is in its 20-second sleep: the
             # sleep ends, the test passes and the run ends with its summary. An interrupted run
             # exits with 130 as of PHPUnit 13.5, and with the code of its result before.

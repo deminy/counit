@@ -19,7 +19,7 @@ jobs:
         phpunit: ["~12.5.24", "~13.0.0", "~13.0"]
         # Every supported Swoole release series, each on the newest PHP release its Docker image
         # (phpswoole/swoole) is published for.
-        swoole: ["6.3", "6.2", "6.1", "5.1"]
+        swoole: ["6.3", "6.2", "6.1", "6.0", "5.1"]
         exclude:
           # Swoole 5.1 does not support PHP 8.4, which PHPUnit 13 needs.
           - {phpunit: "~13.0.0", swoole: "5.1"}
@@ -28,6 +28,7 @@ jobs:
           - {swoole: "6.3", php: "8.5"}
           - {swoole: "6.2", php: "8.5"}
           - {swoole: "6.1", php: "8.4"}
+          - {swoole: "6.0", php: "8.4"}
           - {swoole: "5.1", php: "8.3"}
 
     name: Run Tests With PHPUnit ${{ matrix.phpunit }} and Swoole ${{ matrix.swoole }} on PHP ${{ matrix.php }}

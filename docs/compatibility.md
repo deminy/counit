@@ -357,9 +357,9 @@ feature degrades to verification at the first yield.
 * **Signals while a run waits** (`--timeout`, `--enforce-time-limit`, `SIGINT`). PHP runs a signal handler only
   when PHP code runs, and with every coroutine suspended none does; so the waits _counit_ owns (the joins and the
   wait at the end of the run) wake up every 50 ms, _PHPUnit_'s handler runs, and its effect is applied. This needs
-  the `pcntl` extension (without it _PHPUnit_ installs no handler) and Swoole 6.1 or newer; on Swoole 5.1, which
-  pairs with _PHPUnit_ 12.5 only, a test over its `--enforce-time-limit` is aborted when the sleep/IO call it is
-  in returns. Notes:
+  the `pcntl` extension (without it _PHPUnit_ installs no handler) and Swoole 6.1 or newer; on an older Swoole
+  (5.1 and 6.0; of the two only 6.0 pairs with _PHPUnit_ 13) a test over its `--enforce-time-limit` is aborted when
+  the sleep/IO call it is in returns, and `--timeout` and `SIGINT` take effect only then as well. Notes:
   * An exceeded time limit aborts the joined test: its coroutine is cancelled with an exception at the call it
     waits in, so `finally` blocks, `tearDownCoroutine()`, `Counit::defer()` cleanups and `tearDown()` run and the
     rest of the body does not; _PHPUnit_ receives its own time-limit exception. Callables started with
