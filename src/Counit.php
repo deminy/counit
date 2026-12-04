@@ -74,6 +74,14 @@ class Counit
     private static array $deferred = [];
 
     /**
+     * The test each coroutine started by create() or createAndJoin() runs for, where one is
+     * known, for the message of an exit(); see testOfExit().
+     *
+     * @var array<int, TestCase>
+     */
+    private static array $testOfCoroutine = [];
+
+    /**
      * Per test (keyed by the test's event ID): the assertion count PHPUnit reported for it in its
      * `Test\Finished` event -- i.e. the number that entered the run's reported total. Populated by
      * the subscriber CounitExtension registers, and only under Swoole.
@@ -218,8 +226,13 @@ class Counit
             $owner   = $caller instanceof TestCase ? $caller : Attribution::runningHere($test);
             $ownerId = $testId ?? $owner?->valueObjectForEvents()->id();
 
-            $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $owner, $ownerId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
+            $exitingTest = self::testOfExit($caller);
+
+            $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $owner, $ownerId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting, $exitingTest): void {
                 error_reporting($errorReporting);
+                if ($exitingTest !== null) {
+                    self::$testOfCoroutine[self::currentCoroutineId()] = $exitingTest;
+                }
                 Attribution::coroutineStarted($ownerId);
                 Coverage::remember($owner);
                 Diagnostics::coroutineStarted($test);
@@ -248,6 +261,12 @@ class Counit
                     Signals::honorExit($e);
 
                     $bodyThrew = true;
+
+                    // An exit() of the test itself, after PHPUnit stopped waiting for it: no
+                    // caller is left to honor it; see honorTestExit().
+                    if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
+                        self::honorTestExit($e);
+                    }
 
                     // PHPStan sees only the value $alreadyReturned holds when the closure is
                     // created; it is flipped to true (by reference) below, before a coroutine
@@ -286,6 +305,19 @@ class Counit
                             }
                         }
                     } catch (\Throwable $e) {
+                        // An exit() in a cleanup, see honorTestExit(): honored here, or handed
+                        // to the caller that still waits -- ahead of what the body threw, as the
+                        // exit() comes after it in blocking mode.
+                        if ($e instanceof \Swoole\ExitException) {
+                            if (!$alreadyReturned) { // @phpstan-ignore booleanNot.alwaysTrue
+                                $caught = $e;
+                            } elseif ($joining) { // @phpstan-ignore elseif.alwaysFalse
+                                $thrown = $e;
+                            } else {
+                                self::honorTestExit($e);
+                            }
+                        }
+
                         $cleanupThrew = true;
 
                         // A failing cleanup must not mask a failing body: it is only surfaced as
@@ -415,6 +447,7 @@ class Counit
                     HandlerIsolation::coroutineFinished($ownerId);
                     Attribution::coroutineFinished();
                     Diagnostics::coroutineFinished();
+                    unset(self::$testOfCoroutine[self::currentCoroutineId()]);
                     $done->push(true);
                 }
             }));
@@ -437,6 +470,8 @@ class Counit
                 // before the Throwable reaches PHPUnit's handling.
                 echo $capturedOutput;
                 $capturedOutput = '';
+
+                self::honorTestExit($caught);
 
                 throw $caught;
             }
@@ -551,6 +586,8 @@ class Counit
 
                 // Set by reference from inside the coroutine, which PHPStan cannot see.
                 if ($thrown !== null) {
+                    self::honorTestExit($thrown);
+
                     throw $thrown;
                 }
 
@@ -770,8 +807,13 @@ class Counit
         $owner   = $caller instanceof TestCase ? $caller : Attribution::runningHere($test);
         $ownerId = $testId ?? $owner?->valueObjectForEvents()->id();
 
-        $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $owner, $ownerId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+        $exitingTest = self::testOfExit($caller);
+
+        $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $owner, $ownerId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting, $exitingTest): void {
             error_reporting($errorReporting);
+            if ($exitingTest !== null) {
+                self::$testOfCoroutine[self::currentCoroutineId()] = $exitingTest;
+            }
             Attribution::coroutineStarted($ownerId);
             Coverage::remember($owner);
             Diagnostics::coroutineStarted($test);
@@ -793,8 +835,9 @@ class Counit
                 try {
                     self::runDeferred(self::currentCoroutineId());
                 } catch (\Throwable $e) {
-                    // A failing cleanup must not mask a failing body.
-                    if ($thrown === null) {
+                    // A failing cleanup must not mask a failing body -- but an exit() in one
+                    // ends the process whatever the body did; see honorTestExit().
+                    if ($thrown === null || $e instanceof \Swoole\ExitException) {
                         $thrown = $e;
                     }
                 }
@@ -809,6 +852,7 @@ class Counit
                 HandlerIsolation::coroutineFinished($ownerId);
                 Attribution::coroutineFinished();
                 Diagnostics::coroutineFinished();
+                unset(self::$testOfCoroutine[self::currentCoroutineId()]);
                 $done->push(true);
             }
         }));
@@ -832,6 +876,8 @@ class Counit
         OutputCapture::replayLevelMismatch($outputLevelDelta);
 
         if ($thrown !== null) {
+            self::honorTestExit($thrown);
+
             throw $thrown;
         }
 
@@ -1172,6 +1218,81 @@ class Counit
         $cid = Coroutine::getCid();
 
         return is_int($cid) ? $cid : -1;
+    }
+
+    /**
+     * Ends the process for an exit() a test called in its body or in a Counit::defer() cleanup,
+     * as the call does in blocking mode: there the run stops at once, PHPUnit's shutdown function
+     * prints "Fatal error: Premature end of PHP process when running <test>." and sets the exit
+     * code. Swoole turns the exit() into a Swoole\ExitException at the call site; left alone,
+     * PHPUnit reported it as an error of that test and the run went on to print a summary.
+     *
+     * Called where the exception leaves the wrapper: on the calling coroutine while that one
+     * still waits for the body (before its first yield, or joined) -- its output buffer is
+     * flushed as exit() flushes it -- and on the body's own coroutine afterwards. PHPUnit has
+     * reset its message by then, or set the one of a later test, so it is set again, for the
+     * test the coroutine runs for (see testOfExit()). ShutdownHandler is a PHPUnit internal; if
+     * it cannot be used a notice says so and the exception is left to go the way it went
+     * before -- ending the process without the message would end it with the status of the
+     * exit(), which is 0 for a run that died half-way wherever the test passes a message or 0.
+     *
+     * Differences that are left: the tests that started meanwhile have printed their progress
+     * markers (and their lines in a TeamCity or event log); the exception unwinds the test
+     * first, so its finally blocks and, before its first yield or when it is joined, its
+     * Counit::defer() cleanups run, which exit() skips; and a coroutine that is started outside
+     * any test method and its coroutines has no test to name -- the process ends with the
+     * status of the exit(), without the message.
+     *
+     * Not covered: an exit() outside the wrapper -- in setUp(), in tearDown() and the other
+     * after-test hooks (in the automatic approach the hook replay catches it), in a class-level
+     * hook, a data provider or a bootstrap script -- which PHPUnit reports as an error there.
+     * (PHPUnit's releases differ for the hooks: before 13.4 the message covers the test method
+     * only, and the process ends silently with the status of the exit().)
+     */
+    private static function honorTestExit(\Throwable $thrown): void
+    {
+        if (!$thrown instanceof \Swoole\ExitException) {
+            return;
+        }
+
+        $test = self::testOfExit(null);
+
+        if ($test !== null) {
+            try {
+                \PHPUnit\Runner\ShutdownHandler::setMessage(sprintf('Fatal error: Premature end of PHP process when running %s.', $test->toString()));
+            } catch (\Throwable) {
+                Helper::notice('test-exit', 'could not register the message PHPUnit prints when a test calls exit() (PHPUnit\'s internals have changed); such a test is reported with a Swoole\ExitException error instead, and the run goes on.');
+
+                return;
+            }
+        }
+
+        Helper::endProcess($thrown->getStatus());
+    }
+
+    /**
+     * The test an exit() is attributed to: the one whose method called create() or
+     * createAndJoin(), or else the one the calling coroutine (or the nearest of its ancestors
+     * that counit started) runs for -- a coroutine a test's coroutine starts from a static
+     * closure or a helper has no test object of its own. Null on the coroutine PHPUnit runs
+     * on: there the message PHPUnit registered is in place.
+     */
+    private static function testOfExit(mixed $caller): ?TestCase
+    {
+        if ($caller instanceof TestCase) {
+            return $caller;
+        }
+
+        // The ancestors are few; the bound is for a parent ID Swoole reuses.
+        $cid = Coroutine::getCid();
+        for ($depth = 0; $depth < 64 && is_int($cid) && $cid > 0; $depth++) {
+            if (isset(self::$testOfCoroutine[$cid])) {
+                return self::$testOfCoroutine[$cid];
+            }
+            $cid = Coroutine::getPcid($cid);
+        }
+
+        return null;
     }
 
     /**

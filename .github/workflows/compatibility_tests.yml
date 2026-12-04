@@ -1827,6 +1827,45 @@ jobs:
             fi
           done
 
+      - name: Test Exit Calls In A Test
+        # A test that calls exit() ends a plain PHPUnit run at once: PHPUnit's shutdown function
+        # prints "Fatal error: Premature end of PHP process when running <test>." and sets the
+        # exit code, and no summary follows. Swoole turns exit() inside a coroutine into an
+        # exception, which PHPUnit used to report as that test's error: the run went on and
+        # printed a summary. counit now ends the process for it (see Counit::honorTestExit()):
+        # the end of the output and the exit code are plain PHPUnit's, whether the exit()
+        # comes before the test's first yield or after it, with a status or a message, in both
+        # approaches, or in a Counit::defer() cleanup: after a yield ("hook"), in a test counit
+        # waits for ("joined"), or after the body threw ("masked"); and in a coroutine the
+        # test's coroutine starts ("nested"), which names the test as well. (After a yield the
+        # tests that started meanwhile have printed their progress markers. An exit() in setUp()
+        # or tearDown() is not covered: PHPUnit's releases differ on it, and counit reports it as
+        # an error.)
+        run: |
+          for file in TestExitTest TestExitManualTest; do
+            for where in body late hook joined masked nested; do
+              if [ "$where" != body ] && [ "$where" != late ] && [ "$file" = TestExitTest ]; then continue; fi
+              for with in 3 0 message; do
+                export COUNIT_TEST_EXIT_IN=$where COUNIT_TEST_EXIT_WITH=$with
+                plain=0
+                ./vendor/bin/phpunit -c phpunit.xml.dist tests/regression/$file.php > /tmp/exit-plain.log 2> /tmp/exit-plain.err || plain=$?
+                rc=0
+                ./counit -c phpunit.xml.dist tests/regression/$file.php > /tmp/exit.log 2> /tmp/exit.err || rc=$?
+                cat /tmp/exit.log /tmp/exit.err
+                echo "$file, $where, $with: exit code $rc (plain PHPUnit: $plain)"
+                test "$rc" -eq "$plain"
+                # What follows the progress markers: the message of exit(), if any, and PHPUnit's.
+                ending='(a message instead of a status)?Fatal error: Premature end of PHP process.*$'
+                test "$(grep -oE "$ending" /tmp/exit.log)" = "$(grep -oE "$ending" /tmp/exit-plain.log)"
+                grep -qF "Premature end of PHP process when running Deminy\\Counit\\Tests\\$file::testExits." /tmp/exit.log
+                if [ "$with" = message ]; then grep -qF 'a message instead of a status' /tmp/exit.log; fi
+                if grep -qE '^(OK|Tests: )' /tmp/exit.log; then exit 1; fi
+                if grep -qF -e 'ExitException' -e 'An error occurred inside PHPUnit' -e 'counit notice:' /tmp/exit.log /tmp/exit.err; then exit 1; fi
+                if grep -qiE 'deadlock|WARNING|Fatal error: Uncaught' /tmp/exit.err; then exit 1; fi
+              done
+            done
+          done
+
       - name: Test Signals While Waiting
         # PHPUnit aborts a test with an exception thrown by its SIGALRM handler when a time limit
         # is exceeded (--timeout for the run, PHPUnit 13.4+; --enforce-time-limit for a test), and
