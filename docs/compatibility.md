@@ -96,7 +96,7 @@ so the entries a typical suite depends on come first.
 |---|---|---|
 | **Writing tests** | | |
 | The assertion total a run reports | ⚠️ exact, with one exception: assertions a test performs while a class-level hook (`setUpBeforeClass()`, `tearDownAfterClass()`, `#[BeforeClass]`, `#[AfterClass]`) waits on a sleep/IO call of its own are missing from the total | ⚠️ same exception: assertions other tests perform while a `setUpBeforeClass()` / `tearDownAfterClass()` sleeps or does network IO are missing from the total; verdicts and the exit code are unaffected |
-| `exit()` called from a test | ⚠️ a non-zero exit code in both modes, by different routes: plain _PHPUnit_ ends the run at once ("Premature end of PHP process", no summary); under _counit_ that one test errors (`Swoole\ExitException`), the other tests run and the summary is printed (`ERRORS!`, exit code 2). For `exit()` in a hook, a data provider or a bootstrap script see notes | ⚠️ plain _PHPUnit_ 8/9 end silently with the test's exit status and no summary; under _counit_ the test errors with `Swoole\ExitException`, the remaining tests run, and the run exits with code 2 |
+| `exit()` called from a test | ⚠️ in a test body, a coroutine it starts or a `Counit::defer()` cleanup the run ends as under plain _PHPUnit_: same message ("Premature end of PHP process"), same exit code, no summary. Differences: tests already started have printed their progress markers, the exiting test's `finally` blocks run first, and tests in flight are abandoned without their cleanups. In `setUp()`, `tearDown()` or another hook that test still errors (`Swoole\ExitException`) and the run goes on to its summary, exit code 2. For a class-level hook, a data provider or a bootstrap script see notes | ⚠️ plain _PHPUnit_ 8/9 end silently with the test's exit status and no summary; under _counit_ the test errors with `Swoole\ExitException`, the remaining tests run, and the run exits with code 2 |
 | **Fixtures and hooks** | | |
 | `tearDownAfterClass()` / `#[AfterClass]` | ⚠️ run once the class's last test has **started**, not finished: tests of the class still waiting on a sleep/IO call resume after them | ⚠️ same (`@afterClass` included), in both approaches: tests of the class still in flight see the torn-down fixture |
 | **Test outcomes and diagnostics** | | |
@@ -132,8 +132,9 @@ Statements about _PHPUnit_ 13.5 describe an unreleased version, measured on its 
     is not wrapped or counted. A test with a diagnostic before its first yield and a more severe one after it gets
     two markers. A joined test's marker is printed in place.
   * Their entries are listed after the verdicts _PHPUnit_ reported during the run, in the order the tests started,
-    so the numbering of a mixed listing differs from a blocking run's. Their stack traces can carry a few
-    _counit_ frames; in the manual approach the trace lacks the line of the `Counit::create()` call.
+    so the numbering of a mixed listing differs from a blocking run's. Their stack traces carry no
+    _counit_ frames, like every other trace of a run; in the manual approach under Swoole the trace lacks the line
+    of the `Counit::create()` call.
   * Inside the test, `status()` keeps saying "passed".
   * `--stop-on-*` cannot react to them. This never shows: an active `--stop-on-*` option joins every test.
   * A failure or error that cannot be reported this way (changed _PHPUnit_ internals, or no test object in scope)
@@ -201,8 +202,14 @@ Statements about _PHPUnit_ 13.5 describe an unreleased version, measured on its 
   a failure, and _counit_ leaves the verdict of such a test in place there, as blocking mode reports it too.
 * **`exit()`.** Swoole turns an `exit()` inside a coroutine into an exception. In a test (its body, a
   `Counit::defer()` cleanup, `setUp()` or `tearDown()`, either approach), plain _PHPUnit_ ends the whole run at
-  once ("Premature end of PHP process", exit code 2; on 13.0 the status given to `exit()`), while under _counit_
-  that test errors with `Swoole\ExitException` and the run goes on to its summary, exit code 2. For an `exit()` in
+  once ("Premature end of PHP process", exit code 2; on 13.0 the status given to `exit()`). Under _counit_ an
+  `exit()` in the body, in a coroutine the test starts or in a cleanup does the same, with the same message and
+  exit code, and without a summary or reports. What differs: tests that had already started have printed their
+  progress markers (and TeamCity lines); the exiting test's own `finally` blocks run first; the other tests in
+  flight are abandoned without their `finally` blocks and cleanups; and a coroutine started outside any test has
+  no test to name, so the process ends with the status given and no message. In `setUp()`, `tearDown()` or
+  another after-test hook the test still errors with `Swoole\ExitException` and the run goes on to its summary,
+  exit code 2. For an `exit()` in
   `tearDown()`, plain _PHPUnit_ 12.5 and 13.0 end silently with the status given (measured on 12.5.24, 12.5.45 and
   13.0.6; 13.4.6, 13.4.8 and 13.5 print the message and exit 2). Elsewhere the exit code can differ:
   * `exit(N)` in a data provider or `setUpBeforeClass()`: _counit_ exits 2, plain _PHPUnit_ exits N (2 on 13.5);
