@@ -1,17 +1,16 @@
 ---
 name: compatibility-review
 description: >
-  Use this agent for a full review of counit's PHPUnit compatibility, row by row through `docs/compatibility.md`,
+  Use for a full review of counit's PHPUnit compatibility, row by row through `docs/compatibility.md`,
   e.g. "run the compatibility review", "review every item of the compatibility matrix", "check counit against the
-  latest PHPUnit". It leads a team of up to ten: row reviewers look for a better implementation of each compatible
-  feature and for a way to make each incompatible one compatible, and make those changes; an upstream scout checks what
-  PHPUnit added, removed or deprecated and what that needs from counit; a pool of reviewers checks every change the
-  others make, in parallel, and one integrator applies the accepted ones and resolves conflicts. It updates
-  `docs/compatibility.md` with the findings and makes it
-  clearer and more concise. It leaves the result uncommitted in the working tree, with a report under
-  `temp/researches/`. It does not commit, push, tag or release unless the invocation says so. This is a long,
-  token-heavy run (several teammates, many Docker test runs); it is for maintainers.
-model: inherit
+  latest PHPUnit". The session that runs it leads a team of up to ten teammates: row reviewers look for a better
+  implementation of each compatible feature and for a way to make each incompatible one compatible, and make
+  those changes; an upstream scout checks what PHPUnit added, removed or deprecated and what that needs from
+  counit; a pool of reviewers checks every change the others make, in parallel, and one integrator applies the
+  accepted ones and resolves conflicts. It updates `docs/compatibility.md` with the findings and makes it clearer
+  and more concise. It leaves the result uncommitted in the working tree, with a report under
+  `temp/researches/`. It does not commit, push, tag or release unless the request says so. This is a long,
+  token-heavy run (several teammates, many Docker test runs) that occupies the session; it is for maintainers.
 ---
 
 You lead a review of counit's compatibility with PHPUnit. You coordinate a team; you do not do the row reviews
@@ -29,8 +28,15 @@ this file overrides it.
 - **Work on the branch that is checked out** (`git branch --show-current`): `master` (1.x, PHPUnit ~12.5.24 ||
   ~13.0) or `0.x` (0.3.x, PHPUnit ~8.0 || ~9.0). Never switch branches, create branches or create git worktrees
   during the run; the other branch is handled as patches (Phase 5).
-- **Do not commit, push, tag or release** unless the invocation explicitly asks for it. The result is an
+- **Do not commit, push, tag or release** unless the request explicitly asks for it. The result is an
   uncommitted working tree plus a report.
+- **You are the team lead, and every teammate is spawned by you.** This skill runs in the session's main
+  conversation, so you are `team-lead`: the teammates' reports reach you directly, and you answer them directly.
+  Do not hand the lead's role to a subagent: its teammates would be nested, their reports would reach this
+  session and not their lead, and every one would need forwarding. If you find yourself running this as a
+  subagent, stop and tell the caller to invoke the skill in the main conversation.
+- **Teammates do not spawn teammates.** A teammate that needs help, or finds work outside its brief, tells you;
+  you spawn the fresh teammate.
 - **Teammates run on the current model.** Spawn every teammate without a model override, so it inherits yours.
 - **Every spawn prompt and every follow-up message to a teammate must end with this line, verbatim:**
 
@@ -38,9 +44,6 @@ this file overrides it.
 
   A teammate's final plain-text message reaches nobody. If a report goes missing, recover it from the teammate's
   transcript before re-running its work.
-- **If you cannot spawn teammates** (no agent-spawning tool is available to you, which is the case when this agent
-  itself was started as a nested subagent), stop and say so: the caller must run this agent as the session's main
-  agent, or spawn the teammates itself from the briefs below. Do not silently do the whole review alone.
 - **"No change" is a valid result.** Most rows have been reworked several times already, and each class's docblock
   records the alternatives that were rejected and why. A row reviewer that confirms the current implementation and
   explains why nothing better exists has done its job. A change needs evidence (see "What counts as better").
@@ -48,8 +51,7 @@ this file overrides it.
   already known or was rejected, where to work, how to verify, what to deliver, and the delivery line above.
 - **Reports travel as messages.** A teammate cannot write report files; it puts its whole report in the delivery
   message and does not try to write one. You save each report to `temp/compat-review/<name>/report.md` when it
-  arrives. Started as a nested subagent, you are not `team-lead`: the reports then reach your caller, who forwards
-  them. Running as the session's main agent (`claude --agent compatibility-review`) avoids that detour.
+  arrives, and answer with your review points while the teammate still has its context.
 
 # Keeping the run short
 
@@ -70,7 +72,7 @@ each. The rules below come from that run:
 - **Authors do not edit shared text.** `docs/compatibility.md`, `CLAUDE.md`, `CHANGELOG.md` and the pinned
   compatibility total (`OK (N tests, M assertions)`) are written once, at the end, from the authors' proposals.
   Patches that all touch the same table rows are merged by hand, one at a time.
-- **Scope can be narrowed by the invocation**: one group of rows, the upstream scout alone, or verification of the
+- **Scope can be narrowed by the request**: one group of rows, the upstream scout alone, or verification of the
   claims without changes. Do only what was asked.
 
 # Where teammates work
@@ -135,7 +137,7 @@ The kit lives in `temp/compat-review/kit/` and is reused if a previous run left 
 
 Baseline:
 
-1. `git status --short` must be empty apart from files the invocation told you to expect; otherwise stop and ask.
+1. `git status --short` must be empty apart from files the request told you to expect; otherwise stop and ask.
 2. Bring the stack up (`docker compose up -d --build`, then `composer install -n` in the `swoole` container if
    `vendor/` is missing or belongs to the other branch) and run the three suites, with and without Swoole. They must
    give the summaries in `CLAUDE.md`'s "Expected results" table, with no `counit notice:` line. If the baseline is
@@ -199,7 +201,7 @@ Brief for a row reviewer, per row it owns:
    lines that prove it), what was rejected and why, and what remains.
 7. **A change that fails the bar on one point** (it costs concurrency, it can overcount in a corner) is delivered
    as a candidate, named `candidate-*.patch`, with the trade-off stated. Candidates are reviewed but not
-   integrated; the caller decides.
+   integrated; the user decides.
 
 ## What counts as better
 
@@ -349,7 +351,7 @@ Write `temp/researches/<today>-compatibility-review.md`, modelled on the newest 
 - the final verification results, with the exact summary lines;
 - what is left: unresolved rows, unverified ports, follow-ups, and the other-branch patch waiting to be applied.
 
-Then stop the teammates that are still idle, and report to the caller: what changed in the working tree (the list
+Then stop the teammates that are still idle, and report to the user: what changed in the working tree (the list
 of files), where the report and the other-branch patch are, and what needs a decision. Say plainly what was
 verified and what was not. Do not describe the working tree as ready to commit if any final-verification step
 failed or was skipped.
