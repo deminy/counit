@@ -610,9 +610,9 @@ jobs:
         # mid-body: post-yield violations passed silently and stubbed calls returned null.
         # Counit::create() now joins a manual-approach test that has any registered mock at its
         # first yield (see MockExpectations), so PHPUnit verifies the truly finished body and
-        # classifies natively in both directions. Identical output with and without Swoole,
-        # except the documented residual: a mock created only after the first yield is invisible
-        # at the join decision and stays unverified.
+        # classifies natively in both directions. Identical output with and without Swoole. A
+        # mock created only after the first yield is invisible at the join decision; the step
+        # "Test Late-Registered Expectations" covers it.
         run: |
           for target in MockExpectationManualTest MockSetUpManualTest; do
             rc=0
@@ -657,19 +657,43 @@ jobs:
           grep -qF 'Tests: 1, Assertions: 0, Failures: 1.' /tmp/mock-auto.log
           grep -qF 'was not expected to be called' /tmp/mock-auto.log
           if grep -qF 'already been reported as passed' /tmp/mock-auto.err; then exit 1; fi
-          # Documented residual: a manual-approach mock created only after the first yield is
-          # never verified under Swoole (blocking mode fails the test).
+
+      - name: Test Late-Registered Expectations
+        # A manual-approach test's runBare() is PHPUnit's own: it verifies the test when the test
+        # method returns, at the callable's first yield. What is registered before that yield
+        # makes Counit::create() join the body; what is registered only after it -- an exception
+        # expectation, a mock, an output expectation, a warning -- used to be ignored: a missing
+        # exception or an unmet mock expectation passed, an expected exception was an error, the
+        # output went to the terminal and the warning was lost. counit now verifies it when the
+        # callable finishes (see LateExpectations): the same summary, the same failing tests and
+        # the same exit code with and without Swoole. Nothing is verified twice: what the test
+        # method itself registers after its Counit::create() call is PHPUnit's to verify, and a
+        # test with several coroutines is verified when the last of them finishes. The automatic
+        # approach never had the problem on this branch: its whole runBare() runs inside the
+        # coroutine.
+        run: |
           rc=0
-          ./counit -c phpunit.xml.dist tests/regression/MockLateCreationManualTest.php > /tmp/mock-late.log 2>&1 || rc=$?
-          cat /tmp/mock-late.log
-          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
-            test "$rc" -eq 0
-            grep -qF 'OK (1 test, 1 assertion)' /tmp/mock-late.log
-          else
-            test "$rc" -eq 1
-            grep -qF 'Tests: 1, Assertions: 2, Failures: 1.' /tmp/mock-late.log
-            grep -qF 'actually called 0 times' /tmp/mock-late.log
-          fi
+          ./counit -c phpunit.xml.dist tests/regression/LateExpectationsManualTest.php > /tmp/late-expect.log 2> /tmp/late-expect.err || rc=$?
+          cat /tmp/late-expect.log /tmp/late-expect.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 21, Assertions: 28, Failures: 6, Warnings: 2, Skipped: 1.' /tmp/late-expect.log
+          grep -qF 'There were 6 failures:' /tmp/late-expect.log
+          for name in testLateExceptionNeverThrown testLateExceptionWrongClass testLateMockUnmet testLateOutputMismatch testLateMessageNeverThrown testTwoCoroutinesNeverViolatedByTheSecond; do
+            grep -qE "^[1-6]\\) Deminy\\\\Counit\\\\Tests\\\\LateExpectationsManualTest::${name}\$" /tmp/late-expect.log
+          done
+          grep -qF 'Failed asserting that exception of type "RuntimeException" is thrown.' /tmp/late-expect.log
+          grep -qF 'Failed asserting that exception with message "never" is thrown' /tmp/late-expect.log
+          grep -qF 'actually called 0 times' /tmp/late-expect.log
+          grep -qF 'was not expected to be called' /tmp/late-expect.log
+          grep -qF 'There were 2 warnings:' /tmp/late-expect.log
+          grep -qxF 'manual warning after the yield' /tmp/late-expect.log
+          # Reported by PHPUnit itself, and not a second time when the body finishes.
+          test "$(grep -cxF 'warning of the test method' /tmp/late-expect.log)" -eq 1
+          grep -qxF 'skipped late' /tmp/late-expect.log
+          # The output of a test with an output expectation is compared, not printed.
+          if grep -E '^[.A-Z]+ +[0-9]+ / +[0-9]+ \(100%\)' /tmp/late-expect.log | grep -q '[a-z]'; then exit 1; fi
+          if grep -qF 'already been reported as passed' /tmp/late-expect.err; then exit 1; fi
+          if grep -qF 'counit notice:' /tmp/late-expect.err; then exit 1; fi
 
       - name: Test Post-Yield Diagnostics
         # PHPUnit 8/9 convert deprecations/notices/warnings into exceptions thrown at the call

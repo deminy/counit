@@ -87,6 +87,24 @@ final class OutputCapture
     }
 
     /**
+     * Takes the output captured so far out of a capture that is still running, so that stop()
+     * returns nothing for it: for an output expectation verified inside the coroutine (see
+     * LateExpectations). Null when the body left the buffer nesting unbalanced; stop() deals
+     * with that.
+     */
+    public static function take(int $handle): ?string
+    {
+        if (!isset(self::$levels[$handle]) || ob_get_level() !== self::$levels[$handle]) {
+            return null;
+        }
+
+        $output = (string) ob_get_contents();
+        ob_clean();
+
+        return $output;
+    }
+
+    /**
      * Reproduces, on the coroutine PHPUnit's own output buffer lives on, a buffer-level mismatch
      * the body caused inside its coroutine, so PHPUnit detects it in its own
      * stopOutputBuffering() and reports the native "did not (only) close its own output buffers"

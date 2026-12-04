@@ -301,7 +301,29 @@ class Counit
                 $obHandle = $captureOutput ? OutputCapture::start() : null;
 
                 try {
-                    $callable();
+                    $bodyThrown = null;
+                    // $captureOutput is true for exactly the manual-approach callers.
+                    if ($captureOutput) {
+                        LateExpectations::bodyStarted($caller);
+                    }
+
+                    try {
+                        $callable();
+                    } catch (\Throwable $e) {
+                        $bodyThrown = $e;
+                    }
+
+                    // A manual-approach body that yielded and is not joined: PHPUnit verified
+                    // the test at that yield, so what the body registered after it -- an
+                    // exception or output expectation, a mock, a warning -- is verified here,
+                    // and the outcome is the test's verdict. See LateExpectations.
+                    if ($captureOutput) {
+                        $bodyThrown = LateExpectations::bodyFinished($caller, $bodyThrown, $obHandle, $alreadyReturned && !$joining); // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
+                    }
+
+                    if ($bodyThrown !== null) {
+                        throw $bodyThrown;
+                    }
                 } catch (\Throwable $e) {
                     // PHPStan sees only the value $alreadyReturned holds when the closure is
                     // created; it is flipped to true (by reference) below, before a coroutine

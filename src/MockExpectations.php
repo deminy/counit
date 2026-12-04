@@ -57,6 +57,41 @@ final class MockExpectations
      */
     private static $property;
 
+    /**
+     * Verifies the mock objects a manual-approach test registered only after its callable's first
+     * yield, as TestCase::verifyMockObjects() would have: PHPUnit's own verification ran at that
+     * yield, when the registry was still empty (a mock registered before it makes
+     * Counit::create() join instead). Counts one assertion per mock with matchers, as PHPUnit
+     * does, and empties the registry afterwards, as runBare() does, so a test with several
+     * coroutines verifies each mock once. Called by LateExpectations::verify().
+     *
+     * @throws \Throwable the failed expectation
+     */
+    public static function verifyLate(BaseTestCase $test): void
+    {
+        if (!self::isVerifiableFor($test) || self::$property === null) {
+            return;
+        }
+
+        try {
+            $registered = self::$property->getValue($test);
+            self::$property->setValue($test, []);
+        } catch (\Throwable $t) {
+            // Fail-soft: a registry that cannot be read or emptied is not the test's verdict.
+            return;
+        }
+
+        foreach (is_array($registered) ? $registered : [] as $mock) {
+            if (!is_object($mock) || !method_exists($mock, '__phpunit_verify')) {
+                continue;
+            }
+            if (method_exists($mock, '__phpunit_hasMatchers') && $mock->__phpunit_hasMatchers()) {
+                LateExpectations::countAssertion();
+            }
+            $mock->__phpunit_verify();
+        }
+    }
+
     public static function isVerifiableFor(BaseTestCase $test): bool
     {
         if (self::$available === null) {

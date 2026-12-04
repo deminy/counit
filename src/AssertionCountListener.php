@@ -284,6 +284,10 @@ class AssertionCountListener implements TestListener
             // anything else can move the counter, hence the notification from here.
             Attribution::testFinished($key);
 
+            // PHPUnit's own verification of this test is behind us: what a manual-approach body
+            // registers from here on is counit's to verify. See LateExpectations.
+            LateExpectations::testEnded($test);
+
             JunitXmlCorrector::recordTest(get_class($test), $test->getName(), $key);
         }
     }
