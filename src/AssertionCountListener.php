@@ -249,8 +249,8 @@ class AssertionCountListener implements TestListener
             // global writes. Runs before Attribution::testStarting() below, so the draining
             // coroutines' assertion segments stay attributed to their own tests; the increments
             // themselves land in this test's already-open counter window (the reset is behind
-            // us): mis-attributed but never wiped, the bucket the end-of-run total correction
-            // already handles. A test that needs the barrier but ran before this listener was
+            // us), from which Attribution::releaseBarrierWindow() moves them to the run's total:
+            // PHPUnit decides the test's assertion-count risky checks from that window. A test that needs the barrier but ran before this listener was
             // attached cannot exist: pending coroutines imply an earlier Counit::create()/
             // createAndJoin() call, which is what attaches the listener.
             if (Helper::isCoroutineFriendly() && GlobalState::isBackedUp($test)) {
@@ -259,6 +259,8 @@ class AssertionCountListener implements TestListener
                     Coroutine::sleep(0.01);
                 }
                 Attribution::resumed();
+                // What the drained tests asserted is not this test's, which has yet to start.
+                Attribution::releaseBarrierWindow();
             }
 
             Attribution::testStarting(spl_object_id($test));

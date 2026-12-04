@@ -871,6 +871,52 @@ jobs:
           grep -qF 'This test is annotated with "@doesNotPerformAssertions" but performed 1 assertions' /tmp/foreign.log
           if grep -qF 'counit notice:' /tmp/foreign.err; then exit 1; fi
 
+      - name: Test Assertion-Count Risky Checks Of Joined Tests
+        # PHPUnit decides "did not perform any assertions" and its @doesNotPerformAssertions
+        # mirror from what the static assertion counter gained during the test's window. While
+        # PHPUnit's coroutine waits for a joined body (here: producers of @depends), the tests
+        # in flight assert into that window: a producer that declared no assertions was
+        # reported for its neighbour's and its dependent skipped, and a producer without any
+        # assertion was NOT reported, so its dependent ran (and here fails) where blocking mode
+        # skips it. counit takes the foreign assertions out of the window when the joined
+        # test's own count is provably zero (see Attribution::releaseForeignWindow()) and adds
+        # them back to the run's total. Not when a coroutine counit did not start was created
+        # during the window: what it asserts has no owner (testRawCoroutineProducer). Identical
+        # with and without Swoole, in both approaches.
+        run: |
+          for target in UselessTestJoinedTest UselessTestJoinedManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/joined-junit.xml "tests/regression/${target}.php" > /tmp/joined.log 2> /tmp/joined.err || rc=$?
+            cat /tmp/joined.log /tmp/joined.err
+            test "$rc" -eq 0
+            grep -qF 'Tests: 11, Assertions: 10, Skipped: 2, Risky: 2.' /tmp/joined.log
+            # A test whose only assertion a raw Swoole coroutine made keeps its window.
+            if grep -qE '::testRawCoroutineProducer$' /tmp/joined.log; then exit 1; fi
+            grep -qF 'There were 2 risky tests:' /tmp/joined.log
+            grep -qE "^[12]\\) Deminy\\\\Counit\\\\Tests\\\\${target}::testUselessProducer\$" /tmp/joined.log
+            grep -qE "^[12]\\) Deminy\\\\Counit\\\\Tests\\\\${target}::testDeclaresNoneProducerThatAsserts\$" /tmp/joined.log
+            # The number in this message is PHPUnit's window: under Swoole it includes what the
+            # neighbour asserted meanwhile (the test asserted itself, so nothing is taken out).
+            grep -qE 'This test is annotated with "@doesNotPerformAssertions" but performed [12] assertions' /tmp/joined.log
+            if grep -qF 'the dependent of a risky producer must be skipped' /tmp/joined.log; then exit 1; fi
+            grep -q 'testcase name="testDeclaresNoneProducer"[^>]* assertions="0"' /tmp/joined-junit.xml
+            grep -q 'testcase name="testAssertsDuringJoins"[^>]* assertions="4"' /tmp/joined-junit.xml
+            if grep -qF 'already been reported as passed' /tmp/joined.err; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/joined.err; then exit 1; fi
+          done
+          # A backed-up test waits for the tests in flight before it starts; what they assert
+          # meanwhile is not its own either (see Attribution::releaseBarrierWindow()).
+          for target in UselessTestBackedUpTest UselessTestBackedUpManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/joined.log 2> /tmp/joined.err || rc=$?
+            cat /tmp/joined.log /tmp/joined.err
+            test "$rc" -eq 0
+            grep -qF 'Tests: 4, Assertions: 4, Risky: 1.' /tmp/joined.log
+            grep -qE "^1\\) Deminy\\\\Counit\\\\Tests\\\\${target}::testBackedUpUseless\$" /tmp/joined.log
+            if grep -qF 'annotated with "@doesNotPerformAssertions" but performed' /tmp/joined.log; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/joined.err; then exit 1; fi
+          done
+
       - name: Test Verdict-Sequencing Options
         # The --stop-on-* family makes PHPUnit decide BETWEEN tests from the verdicts it has so
         # far -- but under counit a post-yield verdict used to exist only after the whole loop

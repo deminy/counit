@@ -518,6 +518,10 @@ class Counit
                 Attribution::suspended();
                 $done->pop();
                 Attribution::resumed();
+                if ($key !== null) {
+                    // What the tests in flight asserted meanwhile is not this test's.
+                    Attribution::releaseForeignWindow($key);
+                }
 
                 // The joined body has fully run: replay its captured output into PHPUnit's
                 // still-open buffer, and reproduce any buffer-level mismatch the body caused, so
@@ -641,6 +645,10 @@ class Counit
         Attribution::suspended();
         $done->pop();
         Attribution::resumed();
+        if ($key !== null) {
+            // What the tests in flight asserted meanwhile is not this test's; see create().
+            Attribution::releaseForeignWindow($key);
+        }
 
         // Replay the body's output inside PHPUnit's still-open output buffer, and reproduce any
         // buffer-level mismatch the body caused; see create() for the whole story.

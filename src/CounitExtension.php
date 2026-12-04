@@ -269,6 +269,7 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
                 Assert::getCount()
                 - Counit::$creditedAssertionCount
                 + AssertionCountListener::lostAssertionCount()
+                + Attribution::relocatedCount()
             );
         }
     }

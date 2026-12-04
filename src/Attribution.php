@@ -156,6 +156,28 @@ class Attribution
     private static $creditedSegments = [];
 
     /**
+     * See releaseForeignWindow() and releaseBarrierWindow().
+     *
+     * @var int
+     */
+    private static $relocated = 0;
+
+    /**
+     * The number of coroutines counit started through Counit::create() and createAndJoin().
+     *
+     * @var int
+     */
+    private static $startedCoroutines = 0;
+
+    /**
+     * Per test: Swoole's count of the coroutines ever created and $startedCoroutines, both as
+     * they were when PHPUnit started the test. See rawCoroutinesSince().
+     *
+     * @var array<int, array{0: int, 1: int}>
+     */
+    private static $coroutinesAtStart = [];
+
+    /**
      * Tests with a number that may include another test's assertions; see closeSlice().
      *
      * @var array<int, true>
@@ -179,6 +201,8 @@ class Attribution
         if (!self::$enabled) {
             return;
         }
+
+        self::$startedCoroutines++;
 
         // The creator's slice ends here: the observation points of the new coroutine are not
         // a sign of a yield of the creator's. It starts a new one in resumed().
@@ -285,6 +309,10 @@ class Attribution
         }
 
         self::$windowStart[$key] = Assert::getCount();
+        $created                 = self::createdCoroutines();
+        if ($created !== null) {
+            self::$coroutinesAtStart[$key] = [$created, self::$startedCoroutines];
+        }
 
         self::claimMain($key);
     }
@@ -352,6 +380,91 @@ class Attribution
         // ran; see $windowStart for why the bottom of that window is not always zero.
         $start                 = isset(self::$windowStart[$key]) ? self::$windowStart[$key] : 0;
         self::$harvested[$key] = max(0, Assert::getCount() - $start);
+    }
+
+    /**
+     * PHPUnit's coroutine has waited for the joined body of $key and is about to hand the test
+     * back to PHPUnit, which adds whatever the static counter gained during the test's window
+     * to the test and decides both assertion-count risky checks from the sum. While it waited,
+     * the tests in flight asserted into that window. When the test's own share is provably
+     * zero, those foreign assertions are taken out of the counter, so that PHPUnit reaches the
+     * verdict blocking mode reaches: "did not perform any assertions" for a joined test that
+     * asserts nothing (it was hidden), and none for one that declared it performs no assertions
+     * (it was reported for the neighbours' assertions -- and a risky producer's dependents are
+     * skipped). The assertions are not lost: they are added back to the run's total by
+     * CounitExtension (see relocatedCount()), and their owners' own tallies are untouched.
+     *
+     * Nothing is done when the proof is missing: the test's coroutine was resumed at a point
+     * counit cannot observe, its number may include other tests' assertions, it asserted
+     * itself, its window does not start at zero (a process-isolated test), or a coroutine
+     * counit did not start was created during the window (see rawCoroutinesSince(); the
+     * test's zero is then no proof for UselessTests either). A joined test
+     * that asserts keeps the whole window: its verdicts are right either way, and only the
+     * number PHPUnit prints for a declared-none test that asserts can include its neighbours'.
+     */
+    public static function releaseForeignWindow(int $key): void
+    {
+        if (!self::$enabled
+            || self::$mainOwner !== $key
+            || self::$current !== $key
+            || !isset(self::$windowStart[$key])
+            || self::$windowStart[$key] !== 0
+            || isset(self::$unattributed[$key])
+            || isset(self::$inflatable[$key])
+            || (isset(self::$own[$key]) && self::$own[$key] !== 0)) {
+            return;
+        }
+
+        $now = Assert::getCount();
+        if ($now <= 0 || $now !== self::$mark) {
+            // Nothing foreign, or the test asserted since the last observation point.
+            return;
+        }
+
+        if (self::rawCoroutinesSince($key)) {
+            // The zero proves nothing, for the deferred pass of UselessTests either.
+            self::$unattributed[$key] = true;
+
+            return;
+        }
+
+        Assert::resetCount();
+        self::$mark       = 0;
+        self::$relocated += $now;
+    }
+
+    /**
+     * PHPUnit's coroutine has waited, in startTest(), for the tests in flight to finish before a
+     * backed-up test takes its snapshot (see AssertionCountListener::startTest()). PHPUnit has
+     * reset the static counter for that test already, and the test has not run a line yet: all
+     * the counter holds was asserted by the tests that were drained. It is taken out, as in
+     * releaseForeignWindow() but without the need for a proof, and added back to the run's
+     * total the same way -- otherwise a backed-up test that declared it performs no assertions
+     * is reported for them, and one without assertions is not reported by PHPUnit.
+     */
+    public static function releaseBarrierWindow(): void
+    {
+        if (!self::$enabled || self::$current !== null) {
+            return;
+        }
+
+        $now = Assert::getCount();
+        if ($now <= 0) {
+            return;
+        }
+
+        Assert::resetCount();
+        self::$mark       = 0;
+        self::$relocated += $now;
+    }
+
+    /**
+     * The assertions releaseForeignWindow() and releaseBarrierWindow() took out of the static
+     * counter: part of the run's total, but of no test's window.
+     */
+    public static function relocatedCount(): int
+    {
+        return self::$relocated;
     }
 
     /**
@@ -459,6 +572,35 @@ class Attribution
             Coroutine::sleep(max(0.001, $microseconds / 1000000));
             self::resumed();
         }
+    }
+
+    /**
+     * Whether a coroutine counit did not start itself (go(), Coroutine::create(), a
+     * CoroutineGroup, a timer callback) was created since PHPUnit started $key, or whether that
+     * cannot be told. What such a coroutine asserts has no owner: when it belongs to the joined
+     * test and asserts while the test's own coroutine waits, the test's tally is zero although
+     * the test asserted, so a zero is then no proof. Whose coroutine it is cannot be told
+     * either, so one created by a test in flight counts as well.
+     */
+    private static function rawCoroutinesSince(int $key): bool
+    {
+        $created = self::createdCoroutines();
+        if ($created === null || !isset(self::$coroutinesAtStart[$key])) {
+            return true;
+        }
+
+        return ($created - self::$coroutinesAtStart[$key][0]) !== (self::$startedCoroutines - self::$coroutinesAtStart[$key][1]);
+    }
+
+    /**
+     * Swoole's count of the coroutines created so far (coroutine IDs are handed out in sequence),
+     * or null when it is not available.
+     */
+    private static function createdCoroutines(): ?int
+    {
+        $stats = Coroutine::stats();
+
+        return (is_array($stats) && isset($stats['coroutine_last_cid']) && is_int($stats['coroutine_last_cid'])) ? $stats['coroutine_last_cid'] : null;
     }
 
     /**
