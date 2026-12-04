@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         # Each PHP version with the newest Swoole release series published for it: every
-        # supported series is covered (6.2 through the "include" entries below). A new series can
+        # supported series is covered (5.0, 6.0 and 6.2 through the "include" entries below). A new series can
         # change coroutine behavior counit relies on: Swoole 6.3 gave every coroutine its own
         # error_reporting() level.
         env:
@@ -31,6 +31,10 @@ jobs:
         # With the Swoole extension, and without it.
         with-swoole: [true, false]
         include:
+          - {env: {phpunit: "~8.0", php: "8.2", swoole: "5.0"}, with-swoole: true}
+          - {env: {phpunit: "~9.0", php: "8.2", swoole: "5.0"}, with-swoole: true}
+          - {env: {phpunit: "~8.0", php: "8.4", swoole: "6.0"}, with-swoole: true}
+          - {env: {phpunit: "~9.0", php: "8.4", swoole: "6.0"}, with-swoole: true}
           - {env: {phpunit: "~8.0", php: "8.5", swoole: "6.2"}, with-swoole: true}
           - {env: {phpunit: "~9.0", php: "8.5", swoole: "6.2"}, with-swoole: true}
 
