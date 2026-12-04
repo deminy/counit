@@ -232,6 +232,13 @@ _PHPUnit_ does after the test method returns happens at the callback's first yie
 * Cleanup that destroys state **other** tests read (truncating shared tables, flushing caches) is incompatible with
   concurrent execution no matter where it runs — give each test disjoint state (see _Helper::getNewKey()_) or run
   that test class under plain _PHPUnit_.
+* **Memory.** Without Swoole _counit_ uses the same memory as _PHPUnit_. With Swoole it keeps a few KB of
+  bookkeeping per test until the end of the run, and a test that waits on `sleep()` or IO stays suspended, at
+  about 32 KB each (about half of it an output buffer), until the end of the run or the next joined test. A
+  run with several thousand such tests in flight at once therefore needs a higher `memory_limit` than PHP's
+  default of 128 MB. Measured with trivial tests (_PHPUnit_ 9.6, PHP 7.4, Swoole 4.8, result cache off; the
+  same within a few percent on PHP 8.5 with Swoole 6.3): the default is reached at about 3,600 to 4,300 tests
+  that wait, at 16,000 to 25,000 tests that never wait, and at 22,000 to 45,000 tests under plain _PHPUnit_.
 
 ### Tests that are joined
 
