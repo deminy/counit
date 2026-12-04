@@ -55,7 +55,13 @@ blocking) is the central design constraint of the codebase: every change must be
   given to `Coroutine::set()` before the scheduler starts, so the authoritative call is in the `counit` script;
   `Swoole\Runtime::setHookFlags()` applies at once inside a running scheduler (checked on Swoole 5.1 to 6.3). On
   `master`, `suspendCoroutineHooks()`/`resumeCoroutineHooks()` use it to switch every hook off while PHPUnit waits
-  for a child process: PHPUnit 13.5 polls for the child's end with `usleep()`, which the mask leaves hooked.
+  for a child process: PHPUnit 13.5 polls for the child's end with `usleep()`, which the mask leaves hooked. Also on
+  `master`, `endProcess()` is the one way to end the process from inside the scheduler (a second `SIGINT`, an exit
+  PHPUnit asks for): it records the status, leaves the scheduler through `Swoole\Event::exit()`, and the `counit`
+  script exits with that status outside it. Coroutines are not resumed after that; `parkIfEnding()`, at the top of
+  the `catch`/`finally` blocks of counit's coroutine wrappers (`Counit`, `CoroutineGroup`), suspends one that wakes
+  up anyway. Swoole 6.3.0 on PHP 8.5 aborts a process (exit code 134) that ends while a coroutine waits in a curl
+  request, so with Swoole 6.3+ `endProcess()` first cancels counit's coroutines that wait in one.
 - **`src/Counit.php`** — the coroutine primitive. `create(callable, int $count = 0)` runs the callback in a new
   coroutine when coroutine-friendly, otherwise calls it directly; `$count` credits assertions up front to suppress
   "did not perform any assertions" (credits are reconciled at the end of the run). A Throwable thrown before the
@@ -68,6 +74,8 @@ blocking) is the central design constraint of the codebase: every change must be
 - **`counit`** (root executable) — the PHPUnit CLI entry point. With Swoole it sets the hook flags, runs PHPUnit inside
   `Swoole\Coroutine\run()`, and computes the exit code back outside the coroutine (Swoole intercepts `exit()` inside
   one). Failures that could not be reported through PHPUnit are printed after the summary and force a non-zero exit.
+  On `master`, `InterceptedExit` removes the crash report PHPUnit prints when its own `exit()` (a bail-out found
+  after the XML configuration is loaded) is intercepted, and restores the status.
 
 ### The core problem
 
@@ -78,26 +86,45 @@ remedies:
 1. **Join** — wait for the body when correctness needs it, trading that test's concurrency for native PHPUnit
    behavior. Per-test joins cover `@depends`/`#[Depends]` producers (`DependencyMap`), exception expectations
    (`ExceptionExpectations`), mock invocation-count expectations (`MockExpectations`), customized post-conditions
-   (`PostConditions`) and backed-up global state (`GlobalState`). Run-level joins serialize the whole run and print a
-   STDERR notice: `--enforce-time-limit` (`TimeLimit`) and the `--stop-on-*` options (`VerdictSequencing`). Never add
-   a run-level join for a common CI flag (`--fail-on-risky` was deliberately rejected): it would silently serialize
-   real runs.
+   (`PostConditions`) and backed-up global state (`GlobalState`). What is registered only after the first yield cannot
+   be joined for; it is verified when the body ends instead, inside the test's coroutine and in PHPUnit's order
+   (`LateExpectations`, `MockExpectations`; on `0.x` for the manual approach only). Run-level joins serialize the
+   whole run and print a STDERR notice: `--enforce-time-limit` (`TimeLimit`) and the `--stop-on-*` options
+   (`VerdictSequencing`). Never add a run-level join for a common CI flag (`--fail-on-risky` was deliberately
+   rejected): it would silently serialize real runs.
 2. **Late reporting** — verdicts that only exist after a yield (failures, errors, skips, risky tests) are reported to
    PHPUnit after the end-of-run drain, so summaries, listings, exit codes and reports come out as in blocking mode.
 3. **Correction** — results PHPUnit already wrote are fixed up: `JunitXmlCorrector` (per-test assertion counts,
    verdict elements, times), `HistoryCorrector` (result cache / test-run history), `TestDoxCorrector` (on `master`:
-   the TestDox rows of tests whose verdict is reported late), `Coverage` (one extra coverage window around the
-   drain, so aggregate coverage is exact), `SurplusRiskyVerdicts` (on `master`: withdraws risky verdicts PHPUnit
-   reached at the first yield for a test that then did not pass).
+   the TestDox rows of tests whose verdict is reported late), `OtrXmlCorrector` (on `master`: rewrites the Open
+   Test Reporting log after the run; PHPUnit 12.5.40+/13.4.3+), `SurplusRiskyVerdicts` (on `master`: withdraws
+   risky verdicts PHPUnit reached at the first yield for a test that then did not pass) and `Coverage`. On `0.x`
+   `Coverage` opens one extra coverage window around the drain, so aggregate coverage is exact. On `master` it
+   also cuts the driver's data at `Attribution`'s observation points, keeps each segment for the test that ran
+   it, and appends it at the end of the run with that test's targets and final verdict (only when the loaded
+   suite has coverage metadata, or `requireCoverageMetadata` or `--strict-coverage` is set). A segment has one
+   owner only when `Attribution::mayHaveRunBesides()` proves that no other test's code ran in it; otherwise its
+   lines get the union of the possible owners' targets and no `--strict-coverage` verdict: never a guess.
 
-Supporting pieces: `Attribution` (attributes assertion-counter increments to the coroutine that made them),
+Supporting pieces: `Attribution` (attributes assertion-counter increments to the coroutine that made them; its
+observation points -- the sleep shims, `Counit::sleep()`, a coroutine's start and end -- are the seams the other
+per-test pieces hang on, and a claim a coroutine left behind at a yield it cannot observe is dropped, not credited),
 `UselessTests` (the "no assertions" risky check), `Diagnostics` (deprecations/warnings/notices raised after a yield),
 `OutputCapture` (Swoole gives every coroutine its own output-buffer stack), `CoroutineGroup` (a nesting-safe
-substitute for `Swoole\Coroutine\Scheduler`) and, on `master`, `Signals`: PHP runs a pcntl signal handler only when
-PHP code runs, so the waits counit owns (the joins, the end-of-run drain) poll every 50 ms; PHPUnit's `--timeout`,
-`--enforce-time-limit` and `SIGINT` handlers then run, and an exceeded limit aborts the joined test's coroutine. It
-needs `ext-pcntl` and Swoole 6.1+ (`Coroutine::cancel()` with an exception). An abort passes through the sleep shims,
-so their `Attribution::suspended()`/`resumed()` brackets must stay exception-safe (`resumed()` in a `finally`).
+substitute for `Swoole\Coroutine\Scheduler`) and, on `master`, `HandlerIsolation` (lifts the error/exception handlers
+a test holds off the process-wide stacks while it is suspended; for a coroutine that yields unobserved it leaves
+stand-in handlers, and `HandlerSlot` tells it when one is restored) and `Signals`: PHP runs a pcntl signal handler
+only when PHP code runs, so the waits counit owns (the joins, and `Signals::awaitOthers()` for the end-of-run drain
+and the `#[Retry]` barrier) poll every 50 ms; PHPUnit's `--timeout`, `--enforce-time-limit` and `SIGINT` handlers then
+run, an exceeded limit aborts the joined test's coroutine, and an exit PHPUnit asks for goes through
+`Helper::endProcess()`. It needs `ext-pcntl` and Swoole 6.1+ (`Coroutine::cancel()` with an exception). An abort
+passes through the sleep shims, so their `Attribution::suspended()`/`resumed()` brackets must stay exception-safe
+(`resumed()` in a `finally`).
+
+A coroutine a test starts itself (`go()`) is outside all of this: nothing announces it, so its assertions,
+diagnostics and handlers belong to no test. Code that acts "on the runner" must compare against the recorded
+runner coroutine (`Diagnostics::initialize()` records it, on both branches), never infer it from "not one of
+counit's coroutines".
 
 Each class's docblock explains its design, the alternatives rejected and its known residuals; user-facing behavior is
 documented per feature in `docs/compatibility.md`.
@@ -109,7 +136,8 @@ documented per feature in `docs/compatibility.md`.
   `runLifecycle()` and private phase methods as of 13.4) treats the body's first yield as the end of the test, so
   `tearDown()`/`#[After]` are *taken over*: PHPUnit's cached hook collection is pointed at a method nothing declares,
   and the hooks are replayed inside the coroutine right after the body.
-  `tearDownCoroutine()` (and `Counit::defer()` for the manual approach) always observe a finished body.
+  `tearDownCoroutine()` and `Counit::defer()` cleanups always observe a finished body; the order is body,
+  `tearDownCoroutine()`, deferred cleanups, late verification, relocated hooks, with and without Swoole.
 - The relocated hook replay mirrors whichever generation of PHPUnit's after-test hook rules the installed version
   applies (`TestCase::AFTER_HOOK_RULES_*`): PHPUnit changed them in patch releases (12.5.40/13.4.3, 12.5.43/13.4.6),
   so a hook skip or incomplete is a failure on older releases and a skip/incomplete on newer ones (13.5 adds a PHPUnit
@@ -125,17 +153,31 @@ documented per feature in `docs/compatibility.md`.
   expectations (`DiagnosticExpectations`) and the `#[Repeat]`/`#[Retry]` attributes (`VerdictSequencing`); a
   `#[Retry]` test also waits for the tests in flight first, as a backed-up test does
   (`Attribution::awaitInFlightCoroutines()` is the one bracketed wait for both).
-- Late reporting replays PHPUnit's own events from `ExecutionFinished`: `LateSkips`, `LateFailures`, `UselessTests`,
-  `HandlerIsolation` (error/exception-handler leak checks). A replayed event that PHPUnit's JUnit logger subscribes
+- Late reporting replays PHPUnit's own events from `ExecutionFinished`, in test start order and in this sequence:
+  `LateProgress::begin()`, `LateSkips`, `LateFailures`, `UselessTests`, `HandlerIsolation::emitDeferred()`
+  (error/exception-handler leak checks), `Coverage::appendDeferred()` (which emits the `--strict-coverage`
+  verdicts), `LateProgress::end()`; then the corrections: `TestDoxCorrector::finish()`, `OtrXmlCorrector::finish()`
+  (after the last emitter: it closes the log's open entry), `SurplusRiskyVerdicts::withdraw()`,
+  `JunitXmlCorrector::correct()`, `HistoryCorrector::correct()`. A new emitter goes between `begin()` and `end()`.
+  A replayed event that PHPUnit's JUnit logger subscribes
   to must be emitted inside `JunitXmlCorrector::shieldLogger()`: the logger's state has unwound by then, and an
   unshielded `Test\Failed`, `Test\Errored`, `Test\Skipped` or `Test\MarkedIncomplete` crashes it. Events it does not
   subscribe to (`Test\ConsideredRisky`, the issue events) need no shield; check the logger's subscriber list
   (`src/Logging/JUnit/Subscriber/`) when adding an emitter. The default progress printer only notes a replayed
-  failure or risky verdict, so the emitters of those call `LateProgress::flush()` to print its marker.
+  verdict, so every emitter calls `LateProgress::note($test)` after emitting: `end()` prints one marker per test.
+  A diagnostic raised while another test is the one PHPUnit reports on is bracketed with
+  `LateProgress::setAside()`/`attribute()` so that it marks its own test.
 - `NotSuccessfulHook` calls `onNotSuccessfulTest()` inside the test's coroutine for a verdict reached after the first
   yield; PHPUnit's own call came at the first yield, when nothing had failed.
 - `Diagnostics` registers its delegating error handler *only* while the main coroutine is suspended; a permanently
-  registered handler silently disables PHPUnit 12.5's own.
+  registered handler silently disables PHPUnit 12.5's own. PHPUnit finds the test a diagnostic belongs to on the
+  call stack, so every coroutine counit starts runs inside `Diagnostics::onStackOf($test, ...)`. That test is
+  also the coroutine's owner for `Attribution`, `Coverage` and `HandlerIsolation`, but only when it is the test
+  the creating coroutine runs for (`Attribution::runningHere()`); otherwise the coroutine has no owner. A handler
+  registered before PHPUnit's (bootstrap script, `setUpBeforeClass()`) is forwarded to as the installed PHPUnit
+  does (13.2+): while the main coroutine is suspended, `Diagnostics` writes two private `ErrorHandler` properties
+  (the previous handler and the original error-reporting level) and restores them on resume (notice key
+  `previous-error-handler`).
 
 ### `0.x` specifics
 
@@ -147,7 +189,16 @@ documented per feature in `docs/compatibility.md`.
   and `AssertionCountListener` (a TestListener) provides the per-test seams.
 - Late reporting hands verdicts to the public `TestResult::addFailure()`/`addError()`/`addWarning()` from
   `CounitExtension::executeAfterLastTest()`.
+  They are listed in test start order, a late error in PHPUnit's own format.
 - `Diagnostics` throws converted deprecations/warnings/notices at the trigger site, as PHPUnit 8/9 do.
+- Manual approach: `Counit::create()` verifies what was registered after the first yield when the last of the test's
+  coroutines finishes (`LateExpectations`, `MockExpectations::verifyLate()`), counts a failed `assert()` statement
+  as a failure, and prints late output on the stream the run prints to (`OutputCapture::printLate()`).
+- The assertion-count risky checks are gated per test (`Attribution::inflatableFor()`, as on `master`), and a
+  joined or backed-up test's window is cleared of what other tests asserted meanwhile; both stay silent where
+  counit cannot tell whose assertion it was.
+- Handlers a test registers across a yield are not isolated (`master`'s `HandlerIsolation` is not ported): a
+  documented difference.
 - `NotSuccessfulHook` serves the manual approach only: `Counit::create()` calls `onNotSuccessfulTest()` for a verdict
   reached after the first yield, and what the hook throws becomes the verdict. In the automatic approach PHPUnit's own
   call runs inside the coroutine.
@@ -195,6 +246,9 @@ counit reaches into PHPUnit internals (private properties, `@internal` classes) 
   `Helper::phpunitIncludes()` (first release per maintained series), never on scattered version compares.
   PHPUnit's parallel-execution work (planned for 13.5) wraps the event dispatcher's subscriber entries;
   `JunitXmlCorrector::registeredSubscribers()` reads both layouts.
+- Swoole runs a `Swoole\Event::defer()` or `Swoole\Timer` callback in a new coroutine. Code that tells counit's
+  coroutines from foreign ones (by coroutine id or count) must account for the callbacks counit registers itself
+  (`Attribution::mayHaveRunBesides()`, `Helper::endProcess()`).
 
 ## Test suites and approaches
 
@@ -351,5 +405,7 @@ Docblocks must not contain the literal `*/` — e.g. writing `--stop-on-*/--repe
   `--enforce-time-limit`; allows the PHPUnit 8.0.x/9.0.x floor releases despite their security advisory
   (CVE-2026-24765), which current Composer refuses by default; and skips the coverage step for PHPUnit 8 on PHP 8,
   which cannot collect coverage there.
+- On `master`, add no PHP file under a directory a coverage step uses as `--coverage-filter` (today
+  `tests/regression/support/`): it changes the ratios those steps pin. Put fixture helpers beside the fixture.
 - In workflow scripts, write a negative check as `if grep -q ...; then exit 1; fi`, not `! grep -q ...`: bash's
   errexit ignores a negated command unless it is the step's last line.
