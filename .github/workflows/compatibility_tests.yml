@@ -1460,6 +1460,56 @@ jobs:
           grep -qF 'An error occurred inside PHPUnit.' /tmp/norun-counit.log
           grep -qF 'not found' /tmp/norun-counit.log
 
+      - name: Test Ending The Process Inside The Scheduler
+        # Swoole turns exit() inside a coroutine into an exception, so nothing that runs in the
+        # scheduler can end the process the way exit() does. Helper::endProcess() can: it ends
+        # the scheduler and lets the counit script exit outside it. Called from setUp() (the
+        # coroutine PHPUnit runs on), from a test's coroutine, from a coroutine nested in it,
+        # and with a message instead of a status, while another test is in a 20-second sleep:
+        # the process ends at once, without a summary and without resuming that test. Where a
+        # test is the running one for PHPUnit (always in blocking mode, where the method is
+        # exit(); under Swoole in setUp()) PHPUnit's shutdown handler reports the premature end
+        # and, except on PHPUnit 13.0, makes the exit code 2.
+        run: |
+          swoole=0
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then swoole=1; fi
+          for where in setUp first test nested message; do
+            rc=0
+            start=$SECONDS
+            # "first": the call is made before anything has yielded, when the scheduler's event
+            # loop has not started; the sleeping test is left out, so nothing ever yields.
+            filter=test
+            if [ "$where" = first ]; then filter='testEndsTheProcess|testIsNotStartedAfterTheEnd'; fi
+            COUNIT_END_PROCESS_IN=$where ./counit -c phpunit.xml.dist --filter "$filter" tests/regression/EndProcessTest.php > /tmp/end.log 2> /tmp/end.err || rc=$?
+            elapsed=$((SECONDS - start))
+            cat /tmp/end.log /tmp/end.err
+            echo "exit code $rc after $elapsed seconds"
+            if grep -qE '^(OK|Tests: )' /tmp/end.log; then exit 1; fi
+            if grep -qF -e 'ExitException' -e 'An error occurred inside PHPUnit' -e 'counit notice:' /tmp/end.log /tmp/end.err; then exit 1; fi
+            if [ "$where" != nested ] || [ "$swoole" -eq 0 ]; then grep -qF 'printed before the end' /tmp/end.log; fi
+            if [ "$where" = first ] && grep -qF 'a test was started after the end' /tmp/end.err; then exit 1; fi
+            if [ "$where" = message ]; then grep -qF 'a message instead of a status' /tmp/end.log; fi
+            if [ "$swoole" -eq 0 ] || [ "$where" = setUp ] || [ "$where" = first ]; then
+              grep -qF 'Premature end of PHP process when running Deminy\Counit\Tests\EndProcessTest::test' /tmp/end.log
+            fi
+            # The exit code is the status given, unless PHPUnit's shutdown handler reported
+            # the premature end -- as of PHPUnit 13.5 it does that also when no test is the
+            # running one -- and made it 2. The handler of PHPUnit 13.0 reports the end and
+            # leaves the exit code alone.
+            expected=3
+            if [ "$where" = message ]; then expected=0; fi
+            if grep -qF 'Premature end of PHP process' /tmp/end.log && grep -qF 'exit(2)' vendor/phpunit/phpunit/src/Runner/ShutdownHandler.php; then
+              expected=2
+            fi
+            test "$rc" -eq "$expected"
+            if [ "$swoole" -eq 1 ]; then
+              test "$elapsed" -lt 12
+              if grep -qF 'a suspended test was resumed' /tmp/end.err; then exit 1; fi
+              # Nothing of Swoole's own at shutdown: no deadlock report, no channel warning.
+              if grep -qiE 'deadlock|WARNING|Fatal error: Uncaught' /tmp/end.err; then exit 1; fi
+            fi
+          done
+
       - name: Test Signals While Waiting
         # PHPUnit aborts a test with an exception thrown by its SIGALRM handler when a time limit
         # is exceeded (--timeout for the run, PHPUnit 13.4+; --enforce-time-limit for a test), and

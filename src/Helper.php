@@ -22,6 +22,9 @@ class Helper
     /** The hook flags to restore once PHPUnit's wait for a child process is over; null outside one. */
     private static ?int $suspendedHookFlags = null;
 
+    /** The status of the exit() that ended the run from inside a coroutine; null while there was none. */
+    private static ?int $exitStatus = null;
+
     /**
      * Check to see if running unit tests using counit, with the Swoole extension enabled.
      */
@@ -84,6 +87,96 @@ class Helper
             \Swoole\Runtime::setHookFlags(self::$suspendedHookFlags);
             self::$suspendedHookFlags = null;
         }
+    }
+
+    /**
+     * Ends the process from inside the coroutine scheduler, as exit() does in blocking mode: at
+     * once, with the given status, with the shutdown functions run and with nothing further of
+     * the run. $status is what exit() takes: an integer status, or a string that is printed
+     * (status 0). Call it with the status of a Swoole\ExitException that counit caught, or
+     * instead of exit().
+     *
+     * Swoole turns exit() inside a coroutine into an exception at the call site, which unwinds
+     * into whatever catches a Throwable there: PHPUnit reports it as an error of the test that
+     * happens to run, or as a crash of its own, and the run goes on. A coroutine cannot end the
+     * process, but it can end the scheduler: Event::exit() makes Swoole\Coroutine\run() return
+     * to the `counit` script as soon as this coroutine yields, with every coroutine left
+     * suspended where it is -- no finally block and no Counit::defer() cleanup of theirs runs, as
+     * none runs after exit() in blocking mode -- and the script, outside any coroutine, where
+     * exit() is not intercepted, exits with pendingExitStatus(). The output buffers of the
+     * calling coroutine are printed first, as exit() flushes them; Swoole keeps a buffer stack
+     * per coroutine, and those of the other coroutines are lost with them. (Checked on Swoole
+     * 5.1 to 6.3. Event::defer() and Timer::after() are no way out: their callbacks run in a
+     * coroutine too.)
+     *
+     * Without Swoole, or outside a coroutine, this is exit($status).
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function endProcess(mixed $status = 0): never
+    {
+        if (!self::isCoroutineFriendly()) {
+            exit(is_int($status) || is_string($status) ? $status : 0);
+        }
+
+        // exit() with a string prints it and ends the process with status 0. (Not a second
+        // time, when the end is passed on by leaveSchedulerIfEnding().)
+        if (self::$exitStatus === null) {
+            if (is_string($status)) {
+                echo $status;
+            }
+            self::$exitStatus = is_int($status) ? $status : 0;
+        }
+
+        // What the calling coroutine has buffered is printed, as exit() prints it -- written to
+        // STDOUT directly, since a test's coroutine buffers into counit's capture, which hands
+        // its content to a caller that is never resumed.
+        $buffered = '';
+        while (ob_get_level() > 0 && ($content = @ob_get_clean()) !== false) {
+            $buffered = $content . $buffered;
+        }
+        fwrite(STDOUT, $buffered);
+
+        // The coroutines that stay suspended are no deadlock to report, and the channels they
+        // wait on no misuse to warn about.
+        // Event::exit() is deferred into the event loop, as it only stops a loop that runs: the
+        // scheduler starts its loop when the coroutine PHPUnit runs on yields for the first
+        // time, which can be this very yield (a call from setUp() of the first test).
+        Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
+        \Swoole\Event::defer(static function (): void {
+            \Swoole\Event::exit();
+        });
+
+        while (true) {
+            Coroutine::yield();
+        }
+    }
+
+    /**
+     * Passes the end of the process on to the calling coroutine; called where a coroutine that
+     * counit started has handed control back. A coroutine that calls endProcess() before its
+     * first yield is still running on its creator's stack: its yield returns to the creator
+     * and not to the event loop, and the creator -- the coroutine PHPUnit runs on, for a test
+     * -- would go on and start every remaining test before it yields for the first time.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function leaveSchedulerIfEnding(): void
+    {
+        if (self::$exitStatus !== null && self::isCoroutineFriendly()) {
+            self::endProcess(self::$exitStatus);
+        }
+    }
+
+    /**
+     * The status to end the process with once Swoole\Coroutine\run() has returned, or null when
+     * the run ended by itself; see endProcess().
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function pendingExitStatus(): ?int
+    {
+        return self::$exitStatus;
     }
 
     /**

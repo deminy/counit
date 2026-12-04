@@ -329,6 +329,9 @@ class Counit
                     $done->push(true);
                 }
             });
+
+            // The coroutine ended the process before its first yield: this one leaves too.
+            Helper::leaveSchedulerIfEnding();
             $alreadyReturned = true;
 
             // A body that yielded where counit cannot observe it left its error/exception

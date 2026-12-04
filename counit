@@ -158,6 +158,13 @@ if (extension_loaded('swoole') && Deminy\Counit\Helper::invocationRunsTests($_SE
         }
     });
 
+    // The run was ended from inside the scheduler -- counit honored an exit() there, which Swoole
+    // only lets a coroutine throw -- and the exit is made here, where it is not intercepted. See
+    // Deminy\Counit\Helper::endProcess().
+    if (Deminy\Counit\Helper::pendingExitStatus() !== null) {
+        exit(Deminy\Counit\Helper::pendingExitStatus());
+    }
+
     // Counit::create() (used directly by manual-approach tests, and by
     // Deminy\Counit\TestCase::invokeTestMethod() for automatic-approach tests) wraps a callable in a
     // coroutine so other tests can run concurrently while it's sleeping/waiting on IO. If that
