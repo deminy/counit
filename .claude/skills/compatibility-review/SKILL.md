@@ -210,20 +210,20 @@ A change is made only if all of these hold; otherwise the row is reported as "no
 - It keeps plain-PHPUnit results exact: the same summary line, listings, exit code and reports as before, or
   closer to plain PHPUnit where they differed. Tests and CI assert exact summary lines, not just exit codes.
 - It behaves correctly with and without Swoole, on every supported PHPUnit release of the branch.
-- Swoole 4.8 (on `0.x`) and Swoole 5.1 are the exceptions to "every supported Swoole series": their support is
-  optional. When a change works on Swoole 6.1 and newer and getting it to work on Swoole 4.8 or 5.1 becomes a
-  blocking issue, do not drop or hold the change for that: leave that series on the old behavior (fail-soft, no
-  crash, no false verdict), say so at the top of the report with what fails there and why, and the lead lists it
+- The Swoole series older than 6.1 are the exceptions to "every supported Swoole series": their support is
+  optional (5.1 and 6.0 on `master`, and 4.8 and 5.0 as well on `0.x`; PHP decides which a branch can load). When a change works on Swoole 6.1 and newer and getting it
+  to work on one of the older series becomes a blocking issue, do not drop or hold the change for that: leave that
+  series on the old behavior (fail-soft, no crash, no false verdict), say so at the top of the report with what fails there and why, and the lead lists it
   in the final report. The maintainers can then drop that series in a new major or minor release. They would
   prefer not to, so try an ordinary fix for it first and skip it only when it blocks. Swoole 4.8 is the only series
   for PHP 7 and for the PHPUnit 8.0.x/9.0.x floor releases, so a change skipped for 4.8 has no Swoole run on those:
   say that too, and verify it there in blocking mode.
-- The supported Swoole series are listed in the "Swoole (optional)" column of the version table in `README.md`
-  (the same table on both branches) and in `CLAUDE.md`'s "Branches and versions" table. The column says `6.1+`,
-  so a newer 6.x or 7.x series is claimed before anyone tested it: the kit builds an image for every stable series
-  released since the last review, and the review checks the column, the README sentence naming the tested series
-  and the workflows against what it measured. A series the review finds unsupportable, or a new one it verified, is
-  proposed in the report as a change to them.
+- The supported Swoole series are listed under the version table in `README.md` (the same table on both
+  branches; its "Swoole (optional)" column gives each line's oldest series: `6.0+`, `5.1+`, `4.8+`) and in `CLAUDE.md`'s "Branches and versions" table. A newer
+  6.x or 7.x series is therefore claimed before anyone tested it: the kit builds an image for every supported
+  series that has one for the branch's PHP versions, every stable series released since the last review included, and the review checks the column, the README text naming
+  the supported and the tested series, and the workflows against what it measured. A series the review finds
+  unsupportable, or a new one it verified, is proposed in the report as a change to them.
 - The review does not drop support for a Swoole series or a PHP version; that is the maintainers' decision and a
   new major or minor release. When the request says a version is dropped, the docs teammate updates, on both
   branches: the version table in `README.md` (the PHP and "Swoole (optional)" columns and the sentence naming the
