@@ -915,6 +915,38 @@ jobs:
           cat /tmp/handler.log
           test "$rc" -eq 0
           grep -qF 'Tests: 2, Assertions: 2, Deprecations: 1, Risky: 1.' /tmp/handler.log
+          # A handler held across a yield counit cannot observe (the "set a handler, do the IO,
+          # restore the handler" shape) must keep working, must not be reported when the test
+          # removes it, and must be reported when it does not; a bystander's deprecation must
+          # reach PHPUnit, and a test joined meanwhile must not be blamed.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerUnobservedYieldTest.php > /tmp/handler.log 2> /tmp/handler.err || rc=$?
+          cat /tmp/handler.log /tmp/handler.err
+          test "$rc" -eq 0
+          grep -qF 'Tests: 6, Assertions: 6, Deprecations: 1, Risky: 1.' /tmp/handler.log
+          grep -qF 'HandlerUnobservedYieldTest::testLeaksItsHandler' /tmp/handler.log
+          test "$(grep -cF 'did not remove its own' /tmp/handler.log)" -eq 1
+          if grep -qF 'already been reported as passed' /tmp/handler.err; then exit 1; fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerUnobservedYieldManualTest.php > /tmp/handler.log 2>&1 || rc=$?
+          cat /tmp/handler.log
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/handler.log
+          grep -qF 'HandlerUnobservedYieldManualTest::testLeaksItsHandler' /tmp/handler.log
+          # A handler registered after such a yield and never removed, while another test waits the
+          # same way: counit cannot tell whose it is. Plain PHPUnit reports the test that leaks;
+          # counit reports nobody -- above all not the bystander, which finishes last.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerUnobservedLeakBystanderTest.php > /tmp/handler.log 2>&1 || rc=$?
+          cat /tmp/handler.log
+          test "$rc" -eq 0
+          if grep -qF 'HandlerUnobservedLeakBystanderTest::testBystander' /tmp/handler.log; then exit 1; fi
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+            grep -qF 'OK (2 tests, 2 assertions)' /tmp/handler.log
+          else
+            grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/handler.log
+            grep -qF 'HandlerUnobservedLeakBystanderTest::testLeaksAfterTheYield' /tmp/handler.log
+          fi
 
       - name: Test Mock Expectation Verification
         # PHPUnit verifies every registered mock from runBare(), right after runTest() returns --

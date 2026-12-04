@@ -46,9 +46,20 @@ use Swoole\Coroutine;
  *  - a coroutine resumed at a point counit cannot observe (hooked network/DB IO, a
  *    fully-qualified \sleep(), a test class in the global namespace) has a stale slice base, so
  *    a stack delta measured across that gap is not provably its own
- *    (Attribution::sliceIsTrustworthy()). Such a coroutine is handed back everything already
- *    lifted on its behalf and left to counit's pre-existing behavior -- silence, never a false
- *    accusation. Without this guard, counit's own Redis sample tests were falsely flagged.
+ *    (Attribution::sliceIsTrustworthy()). Such a coroutine is no longer tracked slice by slice.
+ *
+ * The second guard used to mean "left to PHPUnit's check at the first yield", and that check is
+ * wrong for the most common shape there is: a helper that sets a handler, does its IO and
+ * restores the handler. The handler was on the shared stack at the first yield, so PHPUnit
+ * reported the test and removed the handler; the warning it was there for went unhandled and
+ * the helper's restore call popped somebody else's handler. What can still be proven for such a
+ * coroutine is handled by the coroutine PHPUnit runs on, see adopt(): the handlers it holds at
+ * its first yield are its own, it can only resume while that coroutine waits, and a restore
+ * call can be seen after all -- PHP frees the handler it pops, and a stand-in says so
+ * (HandlerSlot). What remains unknown is a handler registered after such a resume: it stays on
+ * the shared stack while its owner may still remove it, is kept away from PHPUnit and from the
+ * tests PHPUnit starts (runnerResuming()), and is reported only when a single coroutine can
+ * have registered it. Where a leak is not proven the answer is silence, never an accusation.
  *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
@@ -100,6 +111,81 @@ final class HandlerIsolation
      * @var array<int, true>
      */
     private static array $untrusted = [];
+
+    /**
+     * Per coroutine ID: the handlers of a coroutine that yielded where counit cannot observe it,
+     * taken off the shared stacks by the coroutine PHPUnit runs on; see adopt().
+     *
+     * @var array<int, array{error: list<callable>, exception: list<callable>}>
+     */
+    private static array $held = [];
+
+    /**
+     * Handlers found on the shared stacks when the coroutine PHPUnit runs on resumed, pushed by
+     * a coroutine that cannot be told (it ran after a resume counit could not observe).
+     *
+     * @var array{error: list<callable>, exception: list<callable>}
+     */
+    private static array $orphans = ['error' => [], 'exception' => []];
+
+    /**
+     * The shared stacks' depths below everything runnerSuspended() pushed, while the coroutine
+     * PHPUnit runs on is suspended; null while it runs.
+     *
+     * @var array{error: int, exception: int}|null
+     */
+    private static ?array $runnerBase = null;
+
+    /**
+     * The stand-ins runnerSuspended() pushed for the handlers in $held.
+     *
+     * @var \WeakMap<\Closure, true>|null
+     */
+    private static ?\WeakMap $standIns = null;
+
+    /** Set while counit itself takes stand-ins off a stack; see standInReleased(). */
+    private static bool $releasing = false;
+
+    /**
+     * Counts the observations that put the bookkeeping of $held in doubt: a handler of unknown
+     * owner that has left a shared stack (popped by its owner, or by a coroutine that meant the
+     * stand-in for its own), or a stand-in popped by a coroutine nothing was kept for.
+     */
+    private static int $doubts = 0;
+
+    /**
+     * The handlers of unknown owner seen on the shared stacks at the last look.
+     *
+     * @var array{error: list<callable>, exception: list<callable>}
+     */
+    private static array $unknown = ['error' => [], 'exception' => []];
+
+    /**
+     * Handlers of unknown owner that were on the shared stacks when a coroutine finished that
+     * could not be told to have registered them: it may have, so a coroutine that finishes later
+     * is not their only possible owner. They are never reported.
+     *
+     * @var array{error: list<callable>, exception: list<callable>}
+     */
+    private static array $ownerless = ['error' => [], 'exception' => []];
+
+    /** Whether runnerSuspended() put handlers of unknown owner back for the current wait. */
+    private static bool $orphansPutBack = false;
+
+    /**
+     * Per coroutine ID in $held: the value of $doubts when its handlers were adopted.
+     *
+     * @var array<int, int>
+     */
+    private static array $doubtsAtAdoption = [];
+
+    /**
+     * Coroutine IDs of the test coroutines that are suspended somewhere counit cannot observe,
+     * or running: the only ones that can own a handler of unknown owner.
+     *
+     * @var array<int, true>
+     */
+    private static array $unobserved = [];
 
     /**
      * Verdicts PHPUnit already emitted itself, so the deferred pass never repeats one.
@@ -171,6 +257,202 @@ final class HandlerIsolation
             'error'     => count(self::readErrorHandlers()) - count(self::$mine[$cid]['error'] ?? []),
             'exception' => count(self::readExceptionHandlers()) - count(self::$mine[$cid]['exception'] ?? []),
         ];
+
+        // They are on the shared stacks again, and the coroutine may pop them: nothing is lifted
+        // on its behalf until its next sliceEnded(). Until then it may also yield and resume
+        // without counit seeing it.
+        unset(self::$mine[$cid]);
+        self::$unobserved[$cid] = true;
+    }
+
+    /**
+     * Back on the creating coroutine, right after Coroutine::create() returned: the new
+     * coroutine has finished, or it has yielded. When it yielded where counit cannot observe it
+     * (hooked network/DB IO, a fully-qualified \sleep()), its handlers are still on the shared
+     * stacks, where PHPUnit is about to find them, report the test and remove them -- for the
+     * common "set a handler, do the IO, restore the handler" shape, a false verdict and a
+     * handler that is gone when the IO fails. Nothing else has run since the coroutine started,
+     * so everything above its starting depths is provably its own: the coroutine PHPUnit runs
+     * on lifts it here, on the coroutine's behalf.
+     *
+     * Such a coroutine cannot be given its handlers back when it resumes, because nothing sees
+     * it resume. But it can only resume while the coroutine PHPUnit runs on is suspended, so
+     * that one puts a stand-in on the stack for every handler kept here (runnerSuspended()) and
+     * takes them off when it resumes (runnerResuming()). The stand-ins are interchangeable:
+     * each hands an error to the handler kept for the coroutine it is raised in, or to counit's
+     * converting handler when there is none, so no coroutine sees another's handler however
+     * many wait at once. A coroutine that restores "its" handler pops whichever stand-in is on
+     * top; the stand-in's release says which coroutine did it (standInReleased()), and that
+     * coroutine's kept handler is dropped. What is still kept when a coroutine finishes is its
+     * leak.
+     */
+    public static function adopt(mixed $cid): void
+    {
+        // Only for a coroutine the one PHPUnit runs on created: a nested one can resume while
+        // its creator runs, where no stand-in is on the stack.
+        if (!self::$enabled || !is_int($cid) || self::$runnerBase !== null) {
+            return;
+        }
+
+        // No starting depths: finished, or never trusted. Yielded: it lifted its own handlers.
+        if (!isset(self::$sliceStart[$cid]) || isset(self::$yielded[$cid]) || isset(self::$untrusted[$cid])) {
+            return;
+        }
+
+        $base = self::$sliceStart[$cid];
+        // Its next resume cannot be observed either.
+        self::distrust($cid);
+
+        $error = self::readErrorHandlers();
+        for ($i = count($error); $i > $base['error']; $i--) {
+            restore_error_handler();
+        }
+
+        $exception = self::readExceptionHandlers();
+        for ($i = count($exception); $i > $base['exception']; $i--) {
+            restore_exception_handler();
+        }
+
+        if (count($error) > $base['error'] || count($exception) > $base['exception']) {
+            self::$held[$cid] = [
+                'error'     => array_slice($error, $base['error']),
+                'exception' => array_slice($exception, $base['exception']),
+            ];
+            self::$doubtsAtAdoption[$cid] = self::$doubts;
+        }
+    }
+
+    /**
+     * The coroutine PHPUnit runs on is about to yield, and counit's converting handler is on
+     * the stack (see Diagnostics::suspended(), the caller): put what tests registered after a
+     * resume counit could not observe back on top of it, and one stand-in for every handler
+     * kept for a coroutine. See adopt().
+     */
+    public static function runnerSuspended(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        self::$runnerBase = ['error' => count(self::readErrorHandlers()), 'exception' => count(self::readExceptionHandlers())];
+
+        foreach (self::$orphans['error'] as $handler) {
+            set_error_handler($handler);
+        }
+
+        foreach (self::$orphans['exception'] as $handler) {
+            set_exception_handler($handler);
+        }
+
+        self::$orphansPutBack = self::$orphans !== ['error' => [], 'exception' => []];
+        self::$unknown        = self::$orphans;
+        self::$orphans        = ['error' => [], 'exception' => []];
+
+        foreach (self::$held as $handlers) {
+            foreach ($handlers['error'] as $ignored) {
+                set_error_handler(self::standIn('error'));
+            }
+
+            foreach ($handlers['exception'] as $ignored) {
+                set_exception_handler(self::standIn('exception'));
+            }
+        }
+    }
+
+    /**
+     * The coroutine PHPUnit runs on has been resumed, and Diagnostics::resumed(), the caller, is
+     * about to pop counit's converting handler: lift everything above it first. Every coroutine
+     * whose yields counit observes has lifted its own handlers, so what is left are the
+     * stand-ins, and handlers registered after a resume counit could not observe, whose owner
+     * cannot be told. PHPUnit and the tests it starts next see neither; the latter are put back
+     * the next time this coroutine yields.
+     */
+    public static function runnerResuming(): void
+    {
+        if (self::$runnerBase === null) {
+            return;
+        }
+
+        self::lookForUnknownHandlers('error', false);
+        self::lookForUnknownHandlers('exception', false);
+
+        $base             = self::$runnerBase;
+        self::$runnerBase = null;
+        self::$releasing  = true;
+
+        try {
+            $error = array_slice(self::readErrorHandlers(), $base['error']);
+            foreach ($error as $ignored) {
+                restore_error_handler();
+            }
+
+            $exception = array_slice(self::readExceptionHandlers(), $base['exception']);
+            foreach ($exception as $ignored) {
+                restore_exception_handler();
+            }
+
+            self::$orphans = [
+                'error'     => array_values(array_filter($error, static fn (callable $handler): bool => !self::isStandIn($handler))),
+                'exception' => array_values(array_filter($exception, static fn (callable $handler): bool => !self::isStandIn($handler))),
+            ];
+            unset($error, $exception, $ignored);
+        } finally {
+            self::$releasing = false;
+        }
+
+        if (self::$orphans !== ['error' => [], 'exception' => []]) {
+            // No test coroutine is left that could have registered them and could still remove
+            // them: a leak of a test that has finished. It cannot be reported (several
+            // coroutines may have run unobserved), but it ends here, as it does when PHPUnit
+            // removes a leaked handler after its test.
+            if (self::$unobserved === []) {
+                self::$orphans = ['error' => [], 'exception' => []];
+            }
+        }
+
+        if (self::$orphans === ['error' => [], 'exception' => []]) {
+            self::$ownerless = ['error' => [], 'exception' => []];
+        }
+    }
+
+    /**
+     * The handler kept for the running coroutine, if any: what a stand-in hands an error or an
+     * uncaught exception to.
+     *
+     * @param 'error'|'exception' $kind
+     */
+    public static function heldHandler(string $kind): ?callable
+    {
+        $handlers = self::$held[self::cid()][$kind] ?? [];
+
+        return $handlers === [] ? null : $handlers[count($handlers) - 1];
+    }
+
+    /**
+     * A stand-in left a stack and was freed (HandlerSlot::__destruct()). Unless counit took it
+     * off itself, the running coroutine has restored the previous handler: the one kept for it
+     * is gone, as the coroutine intended.
+     *
+     * @param 'error'|'exception' $kind
+     */
+    public static function standInReleased(string $kind): void
+    {
+        if (self::$releasing) {
+            return;
+        }
+
+        $cid  = self::cid();
+        $kept = self::$held[$cid][$kind] ?? [];
+        if ($kept === []) {
+            // Popped by a coroutine nothing is kept for: it meant a handler of its own, which
+            // is not where it expected it.
+            self::$doubts++;
+
+            return;
+        }
+
+        array_pop($kept);
+        self::$held[$cid][$kind] = $kept;
     }
 
     /**
@@ -197,6 +479,8 @@ final class HandlerIsolation
         }
 
         self::$yielded[$cid] = true;
+        // From here to its sliceStarted() the coroutine cannot run without counit seeing it.
+        unset(self::$unobserved[$cid]);
 
         $base = self::$sliceStart[$cid];
 
@@ -244,8 +528,58 @@ final class HandlerIsolation
             return;
         }
 
+        unset(self::$unobserved[$cid]);
+
         if (isset(self::$untrusted[$cid])) {
-            unset(self::$untrusted[$cid], self::$mine[$cid], self::$sliceStart[$cid], self::$foreign[$cid], self::$yielded[$cid]);
+            $messages     = [];
+            $attributable = self::$unobserved === [] && !self::$orphansPutBack;
+            // A handler of unknown owner on a shared stack was registered after a resume counit
+            // could not observe. It is this coroutine's leak when no other one can have done
+            // that; otherwise it stays, for its owner to remove. "No other one" includes those
+            // that have finished: a handler that was there when one of them ended, unattributed,
+            // may be that one's leak, and blaming this coroutine for it would accuse a bystander.
+            $leaked = [];
+            foreach (['error', 'exception'] as $kind) {
+                $found = self::lookForUnknownHandlers($kind, $attributable);
+
+                if ($attributable) {
+                    $leaked[$kind] = array_filter($found, static fn (callable $handler): bool => !in_array($handler, self::$ownerless[$kind], true)) !== [];
+                } else {
+                    $leaked[$kind]          = false;
+                    self::$ownerless[$kind] = $found;
+                }
+            }
+
+            // What is still kept for the coroutine it never removed: its leak. The stand-ins
+            // go with it. Silence where that is not proven: the coroutine may have popped a
+            // handler of unknown owner where it meant its own.
+            if (isset(self::$held[$cid])) {
+                $proven = self::$doubts === self::$doubtsAtAdoption[$cid];
+
+                foreach (['error' => self::ERROR_LEAK, 'exception' => self::EXC_LEAK] as $kind => $message) {
+                    if (self::$held[$cid][$kind] !== []) {
+                        self::removeStandIns($kind, count(self::$held[$cid][$kind]));
+
+                        if ($proven) {
+                            $messages[] = $message;
+                        }
+                    }
+                }
+            }
+
+            if ($leaked['error']) {
+                $messages[] = self::ERROR_LEAK;
+            }
+
+            if ($leaked['exception']) {
+                $messages[] = self::EXC_LEAK;
+            }
+
+            if ($testId !== null && $messages !== []) {
+                self::$verdicts[$testId] = array_merge(self::$verdicts[$testId] ?? [], array_values(array_unique($messages)));
+            }
+
+            unset(self::$doubtsAtAdoption[$cid], self::$held[$cid], self::$untrusted[$cid], self::$mine[$cid], self::$sliceStart[$cid], self::$foreign[$cid], self::$yielded[$cid]);
 
             return;
         }
@@ -378,20 +712,123 @@ final class HandlerIsolation
     }
 
     /**
-     * Stops tracking this coroutine and puts back everything already lifted on its behalf, so
-     * the shared stacks end up exactly where counit's pre-existing behavior would have left
-     * them.
+     * @param 'error'|'exception' $kind
+     */
+    private static function standIn(string $kind): \Closure
+    {
+        $standIn = Diagnostics::standInHandler(new HandlerSlot($kind));
+
+        self::$standIns ??= new \WeakMap();
+        self::$standIns[$standIn] = true;
+
+        return $standIn;
+    }
+
+    private static function isStandIn(mixed $handler): bool
+    {
+        return $handler instanceof \Closure && isset(self::$standIns[$handler]);
+    }
+
+    /**
+     * Takes $count stand-ins off a shared stack, leaving everything else in place.
+     *
+     * @param 'error'|'exception' $kind
+     */
+    private static function removeStandIns(string $kind, int $count): void
+    {
+        self::rebuild($kind, static function (callable $handler) use (&$count): bool {
+            if ($count === 0 || !self::isStandIn($handler)) {
+                return true;
+            }
+
+            $count--;
+
+            return false;
+        });
+    }
+
+    /**
+     * Looks at a shared stack for handlers that are not stand-ins, above what the coroutine
+     * PHPUnit runs on left there. One that was there at the last look and is gone puts what is
+     * kept for every coroutine in doubt. With $remove, those found are taken off.
+     *
+     * @param 'error'|'exception' $kind
+     * @return list<callable> those found
+     */
+    private static function lookForUnknownHandlers(string $kind, bool $remove): array
+    {
+        if (self::$runnerBase === null) {
+            return [];
+        }
+
+        $found = [];
+
+        self::rebuild($kind, static function (callable $handler) use (&$found, $remove): bool {
+            if (self::isStandIn($handler)) {
+                return true;
+            }
+
+            $found[] = $handler;
+
+            return !$remove;
+        });
+
+        foreach (self::$unknown[$kind] as $handler) {
+            if (!in_array($handler, $found, true)) {
+                self::$doubts++;
+
+                break;
+            }
+        }
+
+        self::$unknown[$kind] = $remove ? [] : $found;
+
+        return $found;
+    }
+
+    /**
+     * Rewrites the part of a shared stack above what the coroutine PHPUnit runs on left there,
+     * keeping the handlers $keep accepts. A no-op while that coroutine runs.
+     *
+     * @param 'error'|'exception' $kind
+     * @param callable(callable): bool $keep
+     */
+    private static function rebuild(string $kind, callable $keep): void
+    {
+        if (self::$runnerBase === null) {
+            return;
+        }
+
+        $above = array_slice($kind === 'error' ? self::readErrorHandlers() : self::readExceptionHandlers(), self::$runnerBase[$kind]);
+        $kept  = array_values(array_filter($above, $keep));
+
+        if (count($kept) === count($above)) {
+            return;
+        }
+
+        self::$releasing = true;
+
+        try {
+            for ($i = count($above); $i > 0; $i--) {
+                $kind === 'error' ? restore_error_handler() : restore_exception_handler();
+            }
+
+            foreach ($kept as $handler) {
+                $kind === 'error' ? set_error_handler($handler) : set_exception_handler($handler);
+            }
+
+            unset($above, $kept, $handler);
+        } finally {
+            self::$releasing = false;
+        }
+    }
+
+    /**
+     * Stops tracking this coroutine. Nothing is lifted on its behalf at this point (a running
+     * coroutine has its handlers on the shared stacks), so there is nothing to put back.
      */
     private static function distrust(int $cid): void
     {
-        foreach (self::$mine[$cid]['error'] ?? [] as $handler) {
-            set_error_handler($handler);
-        }
-
-        foreach (self::$mine[$cid]['exception'] ?? [] as $handler) {
-            set_exception_handler($handler);
-        }
-
         self::$untrusted[$cid] = true;
 
         unset(self::$mine[$cid], self::$sliceStart[$cid], self::$foreign[$cid]);

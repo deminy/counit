@@ -75,7 +75,7 @@ final class Diagnostics
      * post-yield E_USER_ERROR reached PHP's default handler and KILLED the whole run with exit
      * code 255.
      */
-    private const int LEVELS = \E_DEPRECATED | \E_USER_DEPRECATED | \E_NOTICE | \E_USER_NOTICE | \E_WARNING | \E_USER_WARNING | \E_USER_ERROR;
+    public const int LEVELS = \E_DEPRECATED | \E_USER_DEPRECATED | \E_NOTICE | \E_USER_NOTICE | \E_WARNING | \E_USER_WARNING | \E_USER_ERROR;
 
     private const int OFF = 0;
 
@@ -162,6 +162,9 @@ final class Diagnostics
         self::$pushedBy = $cid;
 
         set_error_handler(self::handler(), self::LEVELS);
+
+        // On top of it: the handlers of the tests that yielded where counit cannot observe it.
+        HandlerIsolation::runnerSuspended();
     }
 
     /** The coroutine PHPUnit runs on has been resumed: hand the stack back untouched. */
@@ -173,7 +176,47 @@ final class Diagnostics
 
         self::$pushedBy = null;
 
+        // First whatever tests have left above counit's handler; see HandlerIsolation.
+        HandlerIsolation::runnerResuming();
+
         restore_error_handler();
+    }
+
+    /**
+     * A stand-in for the handlers HandlerIsolation keeps for coroutines that yielded where
+     * counit cannot observe it: it hands an error or an uncaught exception to the handler kept
+     * for the running coroutine and, when there is none, treats an error as counit's converting
+     * handler does. The error variant is bound to PHPUnit's ErrorHandler class for the reason
+     * given at handler(). $slot is held by the closure alone, so that it is freed -- and says
+     * so, see HandlerSlot -- the moment the closure is popped off its stack.
+     */
+    public static function standInHandler(HandlerSlot $slot): \Closure
+    {
+        if ($slot->kind === 'exception') {
+            return static function (\Throwable $throwable) use ($slot): void {
+                $own = HandlerIsolation::heldHandler($slot->kind);
+                if ($own === null) {
+                    throw $throwable;
+                }
+
+                $own($throwable);
+            };
+        }
+
+        $converting = self::handler();
+
+        return \Closure::bind(
+            static function (int $errorNumber, string $errorString, string $errorFile = '', int $errorLine = 0) use ($slot, $converting): mixed {
+                $own = HandlerIsolation::heldHandler($slot->kind);
+                if ($own !== null) {
+                    return $own($errorNumber, $errorString, $errorFile, $errorLine);
+                }
+
+                return ($errorNumber & Diagnostics::LEVELS) !== 0 && $converting($errorNumber, $errorString, $errorFile, $errorLine);
+            },
+            null,
+            ErrorHandler::class
+        );
     }
 
     public static function convertsCurrentCoroutine(): bool

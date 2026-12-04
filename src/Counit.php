@@ -330,6 +330,10 @@ class Counit
             });
             $alreadyReturned = true;
 
+            // A body that yielded where counit cannot observe it left its error/exception
+            // handlers on the shared stacks; see HandlerIsolation.
+            HandlerIsolation::adopt($id);
+
             // The calling coroutine is running again (the child finished or yielded): re-claim
             // the assertion counter for whichever test it is running.
             Attribution::resumed();
@@ -681,6 +685,9 @@ class Counit
                 $done->push(true);
             }
         });
+
+        // See create(): the handlers of a body that yielded where counit cannot observe it.
+        HandlerIsolation::adopt($id);
 
         // Back on the calling coroutine: it is running again because the child finished or
         // yielded. Re-claim the assertion counter, then hand it over for the wait.
