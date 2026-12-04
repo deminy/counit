@@ -93,15 +93,20 @@ final class VerdictSequencing
     public static function initialize(Configuration $configuration): void
     {
         try {
-            $active = $configuration->stopOnDefect()
-                || $configuration->stopOnError()
-                || $configuration->stopOnFailure()
-                || $configuration->stopOnWarning()
-                || $configuration->stopOnRisky()
-                || $configuration->stopOnDeprecation()
-                || $configuration->stopOnNotice()
-                || $configuration->stopOnSkipped()
-                || $configuration->stopOnIncomplete();
+            // PHPUnit 13.2.0 gave each option a threshold form (--stop-on-failure=3) and an
+            // accessor for it (stopOnFailureThreshold(): 0 when the option is off). The boolean
+            // accessors (stopOnFailure()) are all PHPUnit 12.5 to 13.1 have; they are deprecated
+            // as of 13.5 and removed in PHPUnit 14.
+            $suffix = Helper::phpunitIncludes(['13.2' => '13.2.0']) ? 'Threshold' : '';
+            $active = false;
+            foreach (['Defect', 'Error', 'Failure', 'Warning', 'Risky', 'Deprecation', 'Notice', 'Skipped', 'Incomplete'] as $kind) {
+                $setting = $configuration->{'stopOn' . $kind . $suffix}();
+                if ($setting === true || (is_int($setting) && $setting > 0)) {
+                    $active = true;
+
+                    break;
+                }
+            }
 
             // --repeat/--retry exist only as of PHPUnit 13 (both default to 1); the
             // method_exists() guards cover the 12.5 line, which the analyzed vendor tree

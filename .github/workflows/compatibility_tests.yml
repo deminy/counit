@@ -1321,6 +1321,19 @@ jobs:
           ./counit -c phpunit.xml.dist --stop-on-risky tests/regression/UselessTestTest.php > /tmp/vs.log 2> /dev/null || rc=$?
           test "$rc" -eq 0
           grep -qF 'Tests: 1, Assertions: 0, Risky: 1.' /tmp/vs.log
+          if ./vendor/bin/phpunit --help | grep -qF -- '--stop-on-failure[=<n>]'; then
+            # The threshold form (PHPUnit 13.2+): the run stops after the second late failure,
+            # and not before it.
+            rc=0
+            ./counit -c phpunit.xml.dist --stop-on-failure=2 tests/regression/StopOnThresholdTest.php > /tmp/vs.log 2> /tmp/vs.err || rc=$?
+            cat /tmp/vs.log /tmp/vs.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 3, Assertions: 5, Failures: 2.' /tmp/vs.log
+            if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+              grep -qF 'verdict-sequencing option' /tmp/vs.err
+            fi
+            if grep -F 'counit notice:' /tmp/vs.err | grep -qvF 'verdict-sequencing option'; then exit 1; fi
+          fi
           if ./vendor/bin/phpunit --help | grep -qF -- '--repeat'; then
             # --repeat stops a test's repetitions at its first failure (later ones are skipped);
             # RepeatFailureTest doubles as the guard for Counit::uniqueDeferredKey() -- should
