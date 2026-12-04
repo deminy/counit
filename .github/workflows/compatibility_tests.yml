@@ -615,6 +615,22 @@ jobs:
           for i in 1 2 3; do
             grep -qF "<system-out>N${i}-pre;N${i}-post;</system-out>" /tmp/output-junit.xml
           done
+          # Output a test prints after its first yield goes where PHPUnit's printer writes: to
+          # STDERR with --stderr, nowhere with --no-output (see OutputCapture::printLate()).
+          # Identical with and without Swoole.
+          ./counit -c phpunit.xml.dist --stderr tests/regression/OutputPollutionTest.php > /tmp/output.log 2> /tmp/output.err
+          test ! -s /tmp/output.log
+          grep -qF 'N1-pre;N1-post;' /tmp/output.err
+          grep -qF 'OK (5 tests, 5 assertions)' /tmp/output.err
+          ./counit -c phpunit.xml.dist --no-output tests/regression/OutputPollutionTest.php > /tmp/output.log 2> /tmp/output.err
+          test ! -s /tmp/output.log
+          test ! -s /tmp/output.err
+          # ... except under --debug: PHPUnit's event trace quotes the output, always on STDOUT.
+          for option in --stderr --no-output; do
+            ./counit -c phpunit.xml.dist --debug $option tests/regression/OutputPollutionTest.php > /tmp/output.log 2> /tmp/output.err || true
+            grep -qF 'N1-pre;N1-post;' /tmp/output.log
+            test ! -s /tmp/output.err
+          done
           # Without --disallow-test-output a printing test stays green ...
           rc=0
           ./counit -c phpunit.xml.dist tests/regression/OutputRiskyTest.php > /tmp/output.log 2>&1 || rc=$?

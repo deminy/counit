@@ -6,6 +6,7 @@ namespace Deminy\Counit;
 
 use PHPUnit\Event\Code\Test;
 use PHPUnit\Framework\TestCase\OutputBuffer;
+use PHPUnit\TextUI\Configuration\Configuration;
 
 /**
  * Per-coroutine capture of a test body's output, plus the buffer-level bookkeeping PHPUnit
@@ -50,6 +51,47 @@ final class OutputCapture
      * @var array<string, array{test: Test, output: string}>
      */
     private static array $lateOutput = [];
+
+    /** Whether the run suppresses all of PHPUnit's output (--no-output). */
+    private static bool $noOutput = false;
+
+    /** Whether PHPUnit prints to STDERR (--stderr, stderr="true"). */
+    private static bool $toStandardError = false;
+
+    /**
+     * Remembers where PHPUnit prints; called from CounitExtension::bootstrap(). Under --debug
+     * PHPUnit prints no test output itself: its event trace quotes it, always on STDOUT and
+     * also under --no-output, so late output stays there.
+     */
+    public static function initialize(Configuration $configuration): void
+    {
+        if ($configuration->debug()) {
+            return;
+        }
+
+        self::$noOutput        = $configuration->noOutput();
+        self::$toStandardError = $configuration->outputToStandardErrorStream();
+    }
+
+    /**
+     * Prints output PHPUnit can no longer print itself (see recordLate()) where PHPUnit's
+     * printer would have put it: nowhere under --no-output, on STDERR under --stderr. STDERR is
+     * excluded from the coroutine hooks, so the write cannot yield.
+     */
+    public static function printLate(string $output): void
+    {
+        if ($output === '' || self::$noOutput) {
+            return;
+        }
+
+        if (self::$toStandardError) {
+            fwrite(STDERR, $output);
+
+            return;
+        }
+
+        echo $output;
+    }
 
     /**
      * Opens a capture buffer on the current coroutine.

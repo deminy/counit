@@ -313,7 +313,7 @@ class Counit
                     // output can only go where it went before this fix -- straight to the
                     // terminal, just in one batch instead of interleaved.
                     if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
-                        echo $capturedOutput;
+                        OutputCapture::printLate($capturedOutput);
                         OutputCapture::recordLate($testValueObject, $capturedOutput);
                         $capturedOutput = '';
                     }
