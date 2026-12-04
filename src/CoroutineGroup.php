@@ -117,8 +117,9 @@ final class CoroutineGroup
      *   method's own coroutine can give up and return to its caller without needing the whole
      *   process's coroutine container to drain first, unlike the two shapes above. Whatever
      *   callable(s) are still running when the deadline hits keep running in the background --
-     *   Swoole coroutines cannot be cancelled -- which is a leaked coroutine for the rest of the
-     *   run, the same risk any other leftover coroutine already is.
+     *   this method does not cancel them (Swoole\Coroutine::cancel() only ends a coroutine that
+     *   is suspended in a call Swoole can cancel; see Signals) -- which is a leaked coroutine for
+     *   the rest of the run, the same risk any other leftover coroutine already is.
      *
      * @throws \Throwable whatever the first callable to fail threw, if one did before the deadline
      * @throws Exception if $seconds is not a positive, finite number, or if the deadline passed
