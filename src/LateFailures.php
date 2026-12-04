@@ -80,15 +80,17 @@ final class LateFailures
     /**
      * A failure/error that happened after its test was reported. $key is the entry's key in
      * Counit::$deferredFailures. No-op without a test value object (the entry then stays in the
-     * script's block) or when the test already has a deferred verdict.
+     * script's block) or when the test already has a deferred verdict. $transformedError marks
+     * what the test's transformException() returned for an error: PHPUnit reports that as an
+     * error whatever its class, an assertion failure included.
      */
-    public static function markDeferred(?Test $test, string $key, \Throwable $throwable, bool $registeredFailure = false): void
+    public static function markDeferred(?Test $test, string $key, \Throwable $throwable, bool $registeredFailure = false, bool $transformedError = false): void
     {
         if ($test === null || isset(self::$seenTests[$test->id()])) {
             return;
         }
 
-        $failure = $registeredFailure || self::isAssertionLevel($throwable);
+        $failure = !$transformedError && ($registeredFailure || self::isAssertionLevel($throwable));
 
         self::$seenTests[$test->id()] = true;
         NotSuccessfulHook::record($test->id(), $registeredFailure ? null : $throwable);

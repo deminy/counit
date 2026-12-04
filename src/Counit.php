@@ -218,13 +218,17 @@ class Counit
                             LateSkips::markDeferred($testValueObject, $key, $e);
                             self::markAbortedAfterReport($testId);
                         } else {
+                            $registeredFailure = self::isRegisteredFailure($caller, $e);
+                            $failed            = $registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError;
+                            if (!$failed) {
+                                $e = self::transformLateError($caller, $e);
+                            }
                             $key                          = self::uniqueDeferredKey($description, self::$deferredFailures);
                             self::$deferredFailures[$key] = $e;
-                            $registeredFailure            = self::isRegisteredFailure($caller, $e);
-                            LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure);
+                            LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
                             // An error exempts the test from the "no assertions" check; a failure
                             // only as of PHPUnit 12.5.43 / 13.4.6 (see UselessTests::markFailed()).
-                            if ($registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError) {
+                            if ($failed) {
                                 if ($testId !== null) {
                                     UselessTests::markFailed($testId);
                                 }
@@ -251,9 +255,14 @@ class Counit
                                 self::$deferredSkips[$key] = $e;
                                 LateSkips::markDeferred($testValueObject, $key, $e);
                             } else {
+                                $registeredFailure = self::isRegisteredFailure($caller, $e);
+                                $failed            = $registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError;
+                                if (!$failed) {
+                                    $e = self::transformLateError($caller, $e);
+                                }
                                 $key                          = self::uniqueDeferredKey($description . ' (deferred cleanup)', self::$deferredFailures);
                                 self::$deferredFailures[$key] = $e;
-                                LateFailures::markDeferred($testValueObject, $key, $e);
+                                LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
                             }
                             self::markAbortedAfterReport($testId);
                         } elseif ($caught === null) {
@@ -795,6 +804,35 @@ class Counit
         }
 
         return false;
+    }
+
+    /**
+     * Passes an error thrown after the test's first yield through the test's transformException()
+     * override, as PHPUnit does for an error that reaches it from the test method: the listing,
+     * the reports and onNotSuccessfulTest() then show the transformed exception in both modes.
+     * PHPUnit does not transform a skip, an incomplete, an assertion failure or an exception of a
+     * registered failure type, so the callers do not pass those. transformException() is a
+     * template method of PHPUnit's public API; a test class that does not override it is left
+     * alone, and when the override itself throws, the original error is kept.
+     */
+    private static function transformLateError(mixed $caller, \Throwable $error): \Throwable
+    {
+        if (!$caller instanceof TestCase) {
+            return $error;
+        }
+
+        try {
+            $method = new \ReflectionMethod($caller, 'transformException');
+            if ($method->getDeclaringClass()->getName() === TestCase::class) {
+                return $error;
+            }
+
+            $transformed = $method->invoke($caller, $error);
+        } catch (\Throwable) {
+            return $error;
+        }
+
+        return $transformed instanceof \Throwable ? $transformed : $error;
     }
 
     /**

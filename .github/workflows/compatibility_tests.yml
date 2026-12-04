@@ -775,6 +775,42 @@ jobs:
             'onNotSuccessfulTest(testCleanupErrorsAfterYield): RuntimeException' \
             | diff - /tmp/hook.calls
 
+      - name: Test transformException() For Late Errors
+        # PHPUnit passes an error that reaches it from the test method through the test's
+        # transformException() override and reports what it returns, as an error whatever its
+        # class; a failure, a skip and an exception of a registered failure type are not passed
+        # through it. An error thrown only after the first yield (by the body or by a
+        # Counit::defer() cleanup) is reported by counit, which used to list the original
+        # exception and hand it to onNotSuccessfulTest(). The same summary, listing and hook
+        # lines are expected with and without Swoole.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/TransformExceptionTest.php > /tmp/transform.log 2> /tmp/transform.err || rc=$?
+          cat /tmp/transform.log /tmp/transform.err
+          test "$rc" -eq 2
+          if grep -qF 'counit notice:' /tmp/transform.err; then exit 1; fi
+          grep -qF 'Tests: 6, Assertions: 7, Errors: 3, Failures: 2, Skipped: 1.' /tmp/transform.log
+          grep -qxF 'RuntimeException: transformed: error after the yield' /tmp/transform.log
+          cat /tmp/transform.log /tmp/transform.err | grep -o 'onNotSuccessfulTest(.*' | sort > /tmp/transform.calls
+          printf '%s\n' \
+            'onNotSuccessfulTest(testErrorAfterYield): RuntimeException: transformed: error after the yield' \
+            'onNotSuccessfulTest(testErrorBeforeYield): RuntimeException: transformed: error before the yield' \
+            'onNotSuccessfulTest(testErrorTransformedIntoAFailureAfterYield): PHPUnit\Framework\AssertionFailedError: transformed into a failure: error that is transformed into an assertion failure' \
+            'onNotSuccessfulTest(testFailureAfterYield): PHPUnit\Framework\AssertionFailedError: failure after the yield' \
+            'onNotSuccessfulTest(testSkipAfterYield): PHPUnit\Framework\SkippedWithMessageException: skip after the yield' \
+            | diff - /tmp/transform.calls
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/TransformExceptionManualTest.php > /tmp/transform.log 2> /tmp/transform.err || rc=$?
+          cat /tmp/transform.log /tmp/transform.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 3, Assertions: 4, Errors: 2, Failures: 1.' /tmp/transform.log
+          cat /tmp/transform.log /tmp/transform.err | grep -o 'onNotSuccessfulTest(.*' | sort > /tmp/transform.calls
+          printf '%s\n' \
+            'onNotSuccessfulTest(testCleanupErrorAfterYield): RuntimeException: transformed: cleanup error after the yield' \
+            'onNotSuccessfulTest(testErrorAfterYield): RuntimeException: transformed: manual-approach error after the yield' \
+            'onNotSuccessfulTest(testFailureAfterYield): PHPUnit\Framework\AssertionFailedError: manual-approach failure after the yield' \
+            | diff - /tmp/transform.calls
+
       - name: Test Error/Exception Handler Isolation
         # PHPUnit snapshots the error/exception handler stacks at the top of runBare() and
         # compares/restores them at its bottom -- under counit, the body's first yield --
