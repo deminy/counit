@@ -130,6 +130,7 @@ final class CounitExtension implements Extension
         OutputExpectations::initialize($configuration);
         OutputCapture::initialize($configuration);
         CoverageContribution::initialize($configuration);
+        Coverage::initialize($configuration);
         UselessTests::initialize($configuration);
         VerdictSequencing::initialize($configuration);
 
@@ -182,6 +183,7 @@ final class CounitExtension implements Extension
                 public function notify(TestSuiteLoaded $event): void
                 {
                     DependencyMap::build($event->testSuite());
+                    Coverage::inspect($event->testSuite());
                 }
             });
 
@@ -268,6 +270,7 @@ final class CounitExtension implements Extension
                     UselessTests::markFlagged($event->test()->id(), $event->message());
                     HandlerIsolation::markFlagged($event->test()->id(), $event->message());
                     SurplusRiskyVerdicts::markFlagged($event->test()->id(), $event->message());
+                    Coverage::markFlagged($event->test()->id(), $event->message());
                 }
             });
             $facade->registerSubscriber(new class implements TestErroredSubscriber {
@@ -275,6 +278,7 @@ final class CounitExtension implements Extension
                 public function notify(TestErrored $event): void
                 {
                     UselessTests::markAborted($event->test()->id());
+                    Coverage::markErrored($event->test()->id());
                     CounitExtension::handleTestVerdict($event->test());
                 }
             });
@@ -283,6 +287,7 @@ final class CounitExtension implements Extension
                 public function notify(TestFailed $event): void
                 {
                     UselessTests::markFailed($event->test()->id());
+                    Coverage::markFailed($event->test()->id());
                     CounitExtension::handleTestVerdict($event->test());
                 }
             });
@@ -291,6 +296,7 @@ final class CounitExtension implements Extension
                 public function notify(TestSkipped $event): void
                 {
                     UselessTests::markAborted($event->test()->id());
+                    Coverage::markUnappended($event->test()->id());
                     CounitExtension::handleTestVerdict($event->test());
                 }
             });
@@ -299,6 +305,7 @@ final class CounitExtension implements Extension
                 public function notify(TestMarkedIncomplete $event): void
                 {
                     UselessTests::markAborted($event->test()->id());
+                    Coverage::markUnappended($event->test()->id());
                     CounitExtension::handleTestVerdict($event->test());
                 }
             });
@@ -417,6 +424,9 @@ final class CounitExtension implements Extension
                     LateFailures::emitDeferred();
                     UselessTests::emitDeferred();
                     HandlerIsolation::emitDeferred();
+                    // Every verdict that decides whether a test's coverage counts is known
+                    // now: hand the lines counit kept per test to the report. See Coverage.
+                    Coverage::appendDeferred();
                     LateProgress::end();
                     TestDoxCorrector::finish();
                     OtrXmlCorrector::finish();

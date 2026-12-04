@@ -343,6 +343,15 @@ class Helper
     }
 
     /**
+     * PHPUnit's reader of a test's coverage metadata (#[CoversClass], #[UsesClass],
+     * #[CoversNothing], ...), which TestRunner filters a test's code coverage with. See Coverage.
+     */
+    public static function coverageMetadataApi(): \PHPUnit\Metadata\Api\CodeCoverage
+    {
+        return self::newPhpunitObject(\PHPUnit\Metadata\Api\CodeCoverage::class, static fn (): \PHPUnit\Event\Emitter => \PHPUnit\Event\Facade::emitter());
+    }
+
+    /**
      * Announces a degradation once per process (per $reason), on STDERR -- excluded from the
      * coroutine hooks, so writing it cannot yield. counit reads several PHPUnit internals by
      * reflection; when one of them changes, the affected feature falls back to counit's

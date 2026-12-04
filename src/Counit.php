@@ -208,6 +208,7 @@ class Counit
             $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $testValueObject, $done, &$caught, &$alreadyReturned, &$finished, &$joining, &$thrown, &$capturedOutput, &$outputLevelDelta, $description, $errorReporting): void {
                 error_reporting($errorReporting);
                 Attribution::coroutineStarted($testId);
+                Coverage::remember($caller);
                 Diagnostics::coroutineStarted($test);
                 HandlerIsolation::sliceStarted();
                 $obHandle  = OutputCapture::start();
@@ -570,6 +571,10 @@ class Counit
                 if ($caller instanceof TestCase && is_int($id)) {
                     LateExpectations::watch($caller, $id);
                 }
+
+                // PHPUnit is about to close the test's coverage window; what the body has run
+                // so far is appended with the rest of it, at the end of the run. See Coverage.
+                Coverage::deferred($testId);
             }
 
             return ($id !== false) ? $id : -1; // @phpstan-ignore return.type
@@ -752,6 +757,7 @@ class Counit
         $id = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $caller, $test, $testId, $done, &$result, &$thrown, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
             error_reporting($errorReporting);
             Attribution::coroutineStarted($testId);
+            Coverage::remember($caller);
             Diagnostics::coroutineStarted($test);
             HandlerIsolation::sliceStarted();
             $obHandle = OutputCapture::start();

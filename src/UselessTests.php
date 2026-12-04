@@ -156,6 +156,21 @@ final class UselessTests
      * CounitExtension) or only after its report (the deferred failure/skip paths in
      * Counit::create()). Blocking PHPUnit exempts aborted tests from the check.
      */
+    /**
+     * Whether the test provably performed no assertion although it is expected to perform
+     * some, whatever its verdict: PHPUnit's TestRunner decides that before it looks at the
+     * verdict, and discards the code coverage of such a test (see Coverage). Call it once
+     * every coroutine has finished.
+     */
+    public static function performedNoAssertions(string $testId): bool
+    {
+        return self::$reportUselessTests
+            && Attribution::$enabled
+            && !Attribution::unattributedFor($testId)
+            && Counit::correctedAssertionCountFor($testId) === 0
+            && !Counit::declaresNoAssertionsFor($testId);
+    }
+
     public static function markAborted(string $testId): void
     {
         self::$aborted[$testId] = true;

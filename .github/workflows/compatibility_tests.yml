@@ -2377,7 +2377,7 @@ jobs:
         # Under Swoole, essentially all post-yield test code runs during counit's end-of-run
         # drain -- outside every per-test coverage window -- so the aggregate report used to lose
         # those lines silently (25% vs blocking's 62.5% on this very fixture). counit now
-        # opens one coverage window of its own around the drain (see Deminy\Counit\Coverage),
+        # collects them and appends them for the test that ran them (see Deminy\Counit\Coverage),
         # making the aggregate match a blocking run exactly; the expected percentages are
         # identical with and without Swoole. pcov.directory must be pointed at the fixture
         # directory explicitly (its auto-detection instruments src/ only), and neverCalled()
@@ -2392,6 +2392,114 @@ jobs:
           # line and 66.67% on the 12.5 one, while the counts are identical.
           grep -qF '(2/3)' /tmp/coverage.log
           grep -qF '(5/8)' /tmp/coverage.log
+
+      - name: Test Code Coverage Targets
+        # PHPUnit filters the lines a test executed with the test's own coverage targets and
+        # verdict. Under Swoole a test's lines run in whatever coverage window is open when its
+        # coroutine resumes, so they used to be filtered with another test's targets (a joined
+        # test's window), not at all (the end-of-run drain), or not collected (a class-level
+        # hook that waits). counit now slices the coverage data per test and appends each
+        # test's lines with its own targets and final verdict (see Deminy\Counit\Coverage): the
+        # numbers below are the same with and without Swoole, in both approaches. The fixtures'
+        # docblocks give the numbers each case used to report. Ratios, not percentages: the
+        # rounding differs between the PHPUnit lines.
+        run: |
+          dir=tests/regression/CoverageTargets
+          # covered <phpunit arguments...>: runs with coverage of $dir/src into /tmp/targets.log.
+          covered() {
+            rc=0
+            php -d pcov.directory="$dir/src" ./counit "$@" --coverage-text --colors=never > /tmp/targets.log 2> /tmp/targets.err || rc=$?
+            cat /tmp/targets.log /tmp/targets.err
+            if grep -qF 'counit notice:' /tmp/targets.err; then exit 1; fi
+          }
+          swoole=0
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then swoole=1; fi
+
+          # Another test's lines inside a joined test's window.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/Joined"
+          test "$rc" -eq 0
+          grep -qF 'OK (2 tests, 3 assertions)' /tmp/targets.log
+          grep -qF '(4/9)' /tmp/targets.log
+
+          # Lines run while a class-level hook sleeps. The assertion total is not checked: the
+          # assertion made during that sleep is lost under Swoole, a documented difference.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/ClassHook"
+          test "$rc" -eq 0
+          grep -qF '(3/9)' /tmp/targets.log
+
+          # Lines outside the test's own target, run after its first yield; both approaches.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/OutsideTarget"
+          test "$rc" -eq 0
+          grep -qF 'OK (1 test, 2 assertions)' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/Manual"
+          test "$rc" -eq 0
+          grep -qF 'OK (2 tests, 4 assertions)' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+
+          # A test that covers nothing.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/Nothing"
+          test "$rc" -eq 0
+          grep -qF 'OK (1 test, 2 assertions)' /tmp/targets.log
+          grep -qF '(0/9)' /tmp/targets.log
+
+          # requireCoverageMetadata: the test that fails after its yield keeps its coverage, the
+          # passing one is risky and contributes nothing.
+          covered -c "$dir/require-coverage-metadata.xml" "$dir/LateFailure"
+          test "$rc" -eq 1
+          grep -qF 'Tests: 2, Assertions: 4, Failures: 1, Risky: 1.' /tmp/targets.log
+          grep -qF '(5/9)' /tmp/targets.log
+
+          # Tests that are skipped or go incomplete after their yield contribute nothing.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/LateSkip"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 3, Assertions: 4, Skipped: 1, Incomplete: 1.' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+
+          # The same tests in a run without any coverage metadata: lines are not attributed per
+          # test (a slice costs time), and the skipped and the incomplete test keep theirs. A
+          # documented residual; one test with a coverage attribute switches the attribution on.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/NoMetadata"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 3, Assertions: 4, Skipped: 1, Incomplete: 1.' /tmp/targets.log
+          if [ "$swoole" -eq 1 ]; then
+            grep -qF '(6/9)' /tmp/targets.log
+          else
+            grep -qF '(1/9)' /tmp/targets.log
+          fi
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/NoMetadata" "$dir/Nothing"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 4, Assertions: 6, Skipped: 1, Incomplete: 1.' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+
+          # The residual: a yield counit cannot observe. Alone, the test is reported as by
+          # PHPUnit; next to a test with another target, the lines it runs after the yield are
+          # filtered with both tests' targets (never fewer lines than PHPUnit reports).
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/Unobserved/UnobservedTest.php"
+          test "$rc" -eq 0
+          grep -qF '(1/9)' /tmp/targets.log
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/Unobserved"
+          test "$rc" -eq 0
+          grep -qF 'OK (2 tests, 3 assertions)' /tmp/targets.log
+          if [ "$swoole" -eq 1 ]; then
+            grep -qF '(6/9)' /tmp/targets.log
+          else
+            grep -qF '(3/9)' /tmp/targets.log
+          fi
+
+          # Never fewer lines than PHPUnit reports, and no --strict-coverage verdict for a test
+          # that did not run the code: a test resumed at such a yield runs while another test
+          # is still the one counit saw last (Stale), does so between two such yields (TwoIo),
+          # or is PHPUnit's own coroutine in setUp() (SetUpIo). Its lines are not that test's.
+          for case in Stale:3:4 TwoIo:2:3 SetUpIo:2:3; do
+            IFS=: read -r name assertions lines <<< "$case"
+            for strict in '' --strict-coverage; do
+              covered -c phpunit.xml.dist --coverage-filter "$dir/src" $strict "$dir/$name"
+              test "$rc" -eq 0
+              grep -qF "OK (2 tests, $assertions assertions)" /tmp/targets.log
+              grep -qF "($lines/9)" /tmp/targets.log
+            done
+          done
 
       - name: Test Coverage Contribution Check
         # --require-coverage-contribution (PHPUnit 13.2 and later) flags a test whose coverage

@@ -52,7 +52,7 @@ use PHPUnit\TestRunner\TestResult\Facade as TestResultFacade;
  */
 final class SurplusRiskyVerdicts
 {
-    private const COVERAGE_TARGET_MESSAGE = 'This test does not define a code coverage target but is expected to do so';
+    public const COVERAGE_TARGET_MESSAGE = 'This test does not define a code coverage target but is expected to do so';
 
     /**
      * Per test ID: which of the two verdicts PHPUnit emitted for the test.
@@ -124,6 +124,16 @@ final class SurplusRiskyVerdicts
         }
 
         return count(self::surplus()[$testId] ?? []) === (self::$verdicts[$testId] ?? 0);
+    }
+
+    /**
+     * Whether withdraw() takes (or took) back the test's risky verdict with the given message.
+     * Coverage asks before it appends a test's lines: a withdrawn verdict does not cost the
+     * test its coverage.
+     */
+    public static function withdraws(string $testId, string $message): bool
+    {
+        return isset(self::surplus()[$testId][$message]);
     }
 
     /**

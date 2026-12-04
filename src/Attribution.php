@@ -132,6 +132,31 @@ final class Attribution
     private static array $unattributed = [];
 
     /**
+     * Coroutines that are suspended at an observation point right now (between suspended() and
+     * resumed()), and those whose callable has ended: the ones that provably run no test code.
+     * See mayHaveRunBesides().
+     *
+     * @var array<int, true>
+     */
+    private static array $parked = [];
+
+    /**
+     * Whether a callback is deferred to the event loop's next turn, and whether it has run. See
+     * mayHaveRunBesides().
+     */
+    private static bool $loopWatched = false;
+
+    private static bool $loopTurned = false;
+
+    /**
+     * Per coroutine counit did not create itself (one a test started with go() or through
+     * CoroutineGroup): the test it descends from, or false when none is known.
+     *
+     * @var array<int, false|string>
+     */
+    private static array $descent = [];
+
+    /**
      * @var array<string, true> namespaces a sleep()/usleep() shim was installed in (or found
      *                          occupied and left alone)
      */
@@ -188,6 +213,10 @@ final class Attribution
         self::verifyHeldCounter();
         self::switchTo(null);
         unset(self::$cidOwner[self::currentCoroutineId()]);
+        // For good: the coroutine may live on for a moment (the creator it has just woken runs
+        // first), but nothing of the test runs in it any more.
+        self::$parked[self::currentCoroutineId()] = true;
+        Coverage::coroutineFinished();
     }
 
     /** The current coroutine is about to yield: claim its segment and release the counter. */
@@ -209,6 +238,109 @@ final class Attribution
         self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
         self::switchTo(null);
+
+        if (self::onRunner()) {
+            Coverage::runnerSuspended();
+        }
+
+        // After the code coverage data was sliced: the slice still saw this coroutine running.
+        self::$parked[self::currentCoroutineId()] = true;
+    }
+
+    /**
+     * Whether the current coroutine is the one PHPUnit itself runs on -- not a test's, and not
+     * one a test started on its own (go(), CoroutineGroup), whose sleeps the shims observe too.
+     */
+    public static function onRunner(): bool
+    {
+        $cid = self::currentCoroutineId();
+
+        if (isset(self::$cidOwner[$cid])) {
+            return false;
+        }
+
+        // Before the first test PHPUnit's coroutine has not been seen: it is the one without a
+        // parent.
+        return self::$mainCid > 0 ? $cid === self::$mainCid : Coroutine::getPcid() === -1;
+    }
+
+    /**
+     * The tests, other than $label, whose code may have run since the last observation point,
+     * although the segment was declared $label's: Coverage asks before it files the lines of a
+     * segment under one test. The answer is exact in one direction only. Every resume at a
+     * point counit cannot observe (hooked network or database IO, a fully-qualified \sleep())
+     * goes unnoticed, so a coroutine may have run unless it was provably idle: suspended at an
+     * observation point (the one that is being resumed right now included), or ended. A
+     * coroutine that ran and is idle again has passed an observation point of its own since,
+     * which has ended the segment. The empty string stands for code of no known test (a
+     * coroutine whose test's coroutines have all ended).
+     *
+     * One case needs none of that: a coroutine resumed at an unobservable point is resumed by
+     * the event loop, and the event loop runs only once the running coroutine has handed
+     * control to it. So a segment during which the loop did not turn (a callback deferred to
+     * its next turn at the last call has not run) held no such resume, and is its owner's
+     * alone -- the stretch of a test from its start to its first wait, above all, however many
+     * other tests wait on IO meanwhile.
+     *
+     * @return list<string>
+     */
+    public static function mayHaveRunBesides(?string $label): array
+    {
+        $quiet = self::$loopWatched && !self::$loopTurned;
+
+        if (!self::$loopWatched || self::$loopTurned) {
+            self::$loopWatched = false;
+            self::$loopTurned  = false;
+
+            try {
+                \Swoole\Event::defer(static function (): void {
+                    self::$loopTurned = true;
+                });
+                self::$loopWatched = true;
+            } catch (\Throwable) {
+                // Without the watch every segment is judged by the rule below.
+            }
+        }
+
+        if ($quiet) {
+            return [];
+        }
+
+        $tests      = [];
+        $coroutines = Coroutine::list();
+
+        foreach (is_iterable($coroutines) ? $coroutines : [] as $cid) {
+            if (!is_int($cid) || isset(self::$parked[$cid])) {
+                continue;
+            }
+
+            $test = self::testOf($cid);
+            if ($test !== null) {
+                $tests[$test] = true;
+            }
+        }
+
+        if ($label !== null) {
+            unset($tests[$label]);
+        }
+
+        $tests = array_map(strval(...), array_keys($tests));
+        sort($tests);
+
+        return $tests;
+    }
+
+    /**
+     * The tests that have a coroutine in flight, sorted.
+     *
+     * @return list<string>
+     */
+    public static function ownersInFlight(): array
+    {
+        $owners = array_values(array_unique(self::$cidOwner));
+        sort($owners);
+
+        return $owners;
     }
 
     /**
@@ -255,7 +387,13 @@ final class Attribution
             self::dropStaleClaim(self::currentCoroutineId());
         }
 
-        self::switchTo(self::$cidOwner[self::currentCoroutineId()] ?? self::$mainOwner);
+        if (self::onRunner()) {
+            Coverage::runnerResumed();
+        }
+
+        self::switchTo(self::$cidOwner[self::currentCoroutineId()] ?? self::$mainOwner, true);
+        // After the code coverage data was sliced: this coroutine ran nothing of that slice.
+        unset(self::$parked[self::currentCoroutineId()]);
         self::$sliceStart[self::currentCoroutineId()] = self::$points;
         // After the counter switch re-established the ownership state sliceIsTrustworthy()
         // reads: put the resuming coroutine's own handlers back on the shared stacks. See
@@ -449,6 +587,74 @@ final class Attribution
     }
 
     /**
+     * The test the current coroutine's code belongs to, for Coverage: $owner as the counter is
+     * handed over, except in a coroutine a test started on its own, whose owner is the test it
+     * descends from and not the test PHPUnit happens to be running.
+     */
+    private static function coverageOwner(?string $owner): ?string
+    {
+        $cid = self::currentCoroutineId();
+        if (isset(self::$cidOwner[$cid]) || self::onRunner()) {
+            return $owner;
+        }
+
+        $test = self::testOf($cid);
+
+        return ($test === null || $test === '') ? null : $test;
+    }
+
+    /**
+     * The test the coroutine belongs to: its own, the test PHPUnit is running for PHPUnit's
+     * coroutine (null between tests), or the test it descends from. The empty string: none
+     * that is known. Swoole keeps a coroutine's parent for as long as the coroutine lives
+     * (checked on Swoole 5.1 and 6.3), also once the parent has ended.
+     */
+    private static function testOf(int $cid): ?string
+    {
+        if (isset(self::$cidOwner[$cid])) {
+            return self::$cidOwner[$cid];
+        }
+
+        if ($cid === self::$mainCid) {
+            return self::$mainOwner;
+        }
+
+        if (!isset(self::$descent[$cid])) {
+            // False: no test is found, as for a coroutine without a parent that PHPUnit does
+            // not run on (a timer's, say).
+            $test = false;
+            for ($parent = Coroutine::getPcid($cid), $depth = 0; is_int($parent) && $parent > 0 && $depth < 32; $parent = Coroutine::getPcid($parent), $depth++) {
+                if (isset(self::$cidOwner[$parent])) {
+                    $test = self::$cidOwner[$parent];
+
+                    break;
+                }
+
+                if (isset(self::$descent[$parent])) {
+                    $test = self::$descent[$parent];
+
+                    break;
+                }
+
+                if ($parent === self::$mainCid) {
+                    // Started by PHPUnit's own coroutine, outside a test's (by a hook, say):
+                    // counted for whichever test PHPUnit is running, like that coroutine.
+                    return self::$mainOwner;
+                }
+            }
+
+            if ($test === false && self::$mainCid <= 0 && Coroutine::getPcid($cid) === -1) {
+                // PHPUnit's coroutine, before its first test.
+                return null;
+            }
+
+            self::$descent[$cid] = $test;
+        }
+
+        return self::$descent[$cid] === false ? '' : self::$descent[$cid];
+    }
+
+    /**
      * Called at every point where the CURRENT coroutine releases the counter. If it is not the
      * declared owner at that moment, the code it just executed ran unattributed: the coroutine
      * was resumed without passing an observation point, so its own tally cannot be trusted.
@@ -516,8 +722,10 @@ final class Attribution
      * Observation point: attribute the counter increments since the last one to their owner, then
      * hand the counter to $owner (null: nobody -- increments until the next point are discarded,
      * never guessed at).
+     *
+     * @param bool $resumes the current coroutine goes on running, also when $owner is null
      */
-    private static function switchTo(?string $owner): void
+    private static function switchTo(?string $owner, bool $resumes = false): void
     {
         $now = Assert::getCount();
 
@@ -541,6 +749,9 @@ final class Attribution
         self::$mark    = $now;
         self::$current = $owner;
         self::$holder  = $owner === null ? -1 : self::currentCoroutineId();
+
+        // The same observation points slice the code coverage data; see Coverage.
+        Coverage::observed(($owner !== null || $resumes) ? self::coverageOwner($owner) : null);
     }
 
     /**
