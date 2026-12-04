@@ -308,6 +308,9 @@ class TestCase extends BaseTestCase
                 // restore itself ever fail, the replay is used, exactly as for non-joined tests.
                 $restored = self::setAfterTestHookSuppression(false, static::class);
 
+                // See below: the handlers setUp() registered are the body's.
+                HandlerIsolation::bodyOwnsPreparationHandlers();
+
                 return Counit::createAndJoin(function () use ($methodName, $testArguments, $restored): mixed {
                     $bodyThrowable = null;
 
@@ -336,6 +339,11 @@ class TestCase extends BaseTestCase
             // after-test hooks are due, runBare() has not regained control yet and its own hook
             // invocation still lies ahead: the hooks are handed back to it then (see below).
             $createReturned = false;
+
+            // An error or exception handler setUp() registered is on the shared stack, put
+            // there by the coroutine PHPUnit runs on, and tearDown() -- which removes it -- runs
+            // in the body's coroutine: it is handed to the body. See HandlerIsolation.
+            HandlerIsolation::bodyOwnsPreparationHandlers();
 
             Counit::create(function () use ($methodName, $testArguments, &$useNativeAfterHooks, &$createReturned): void {
                 // How the body ended decides, under PHPUnit's newest rules, whether an after-test

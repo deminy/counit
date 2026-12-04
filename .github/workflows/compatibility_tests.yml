@@ -1044,6 +1044,34 @@ jobs:
             grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/handler.log
             grep -qF 'HandlerUnobservedLeakBystanderTest::testLeaksAfterTheYield' /tmp/handler.log
           fi
+          # The ordinary shape: setUp() registers the handlers and tearDown() removes them. In the
+          # automatic approach setUp() runs on the coroutine PHPUnit runs on and the body and
+          # tearDown() in the test's own, so the handlers change hands. Every test must see its own
+          # handler for its whole body, whatever it waits on and joined or not; a bystander's
+          # warning must reach PHPUnit; only the three tests whose tearDown() leaves the handlers
+          # in place are risky, each for both kinds of handler.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerSetUpTest.php > /tmp/handler.log 2>&1 || rc=$?
+          cat /tmp/handler.log
+          test "$rc" -eq 0
+          grep -qF 'Tests: 11, Assertions: 13, Warnings: 1, Risky: 3.' /tmp/handler.log
+          grep -qF 'HandlerSetUpTest::testLeaksAfterAnObservedYield' /tmp/handler.log
+          grep -qF 'HandlerSetUpTest::testLeaksAfterAnUnobservedYield' /tmp/handler.log
+          grep -qF 'HandlerSetUpTest::testLeaksWhenJoined' /tmp/handler.log
+          test "$(grep -cF 'did not remove its own error handlers' /tmp/handler.log)" -eq 3
+          test "$(grep -cF 'did not remove its own exception handlers' /tmp/handler.log)" -eq 3
+          if grep -qF 'other than its own' /tmp/handler.log; then exit 1; fi
+          # The manual approach, for the bodies counit waits for: the handlers of setUp() and of
+          # the test method follow the joined body, and what the body leaves is handed back for
+          # the rest of the test and for PHPUnit's own check.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerSetUpManualTest.php > /tmp/handler.log 2>&1 || rc=$?
+          cat /tmp/handler.log
+          test "$rc" -eq 0
+          grep -qF 'Tests: 5, Assertions: 6, Risky: 1.' /tmp/handler.log
+          grep -qF 'HandlerSetUpManualTest::testJoinedBodyLeaks' /tmp/handler.log
+          test "$(grep -cF 'did not remove its own' /tmp/handler.log)" -eq 2
+          if grep -qF 'other than its own' /tmp/handler.log; then exit 1; fi
 
       - name: Test Mock Expectation Verification
         # PHPUnit verifies every registered mock from runBare(), right after runTest() returns --

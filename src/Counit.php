@@ -441,9 +441,13 @@ class Counit
                 }
 
                 $joining = true;
+                // What the body leaves on the handler stacks is PHPUnit's to judge, after the
+                // rest of this test; see HandlerIsolation::joining().
+                HandlerIsolation::joining($id);
                 Attribution::suspended();
                 Signals::join($done, is_int($id) ? $id : -1, $thrown);
                 Attribution::resumed();
+                HandlerIsolation::handBack($id);
 
                 // The joined body has fully run: replay its captured output into PHPUnit's
                 // still-open buffer -- the whole point of the output-expectation join -- and
@@ -700,9 +704,12 @@ class Counit
         // Back on the calling coroutine: it is running again because the child finished or
         // yielded. Re-claim the assertion counter, then hand it over for the wait.
         Attribution::resumed(true);
+        // See create(): what the joined body leaves on the handler stacks is handed back.
+        HandlerIsolation::joining($id);
         Attribution::suspended();
         Signals::join($done, is_int($id) ? $id : -1, $thrown);
         Attribution::resumed();
+        HandlerIsolation::handBack($id);
 
         // Replay the body's output inside PHPUnit's still-open output buffer, and reproduce any
         // buffer-level mismatch the body caused; see create() for the whole story.

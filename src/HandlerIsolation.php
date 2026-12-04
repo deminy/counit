@@ -188,6 +188,40 @@ final class HandlerIsolation
     private static array $unobserved = [];
 
     /**
+     * The shared stacks' depths when PHPUnit started to prepare the test it is running
+     * (Test\PreparationStarted, emitted right before PHPUnit takes its own snapshot of the
+     * stacks); null between tests. See testPreparing().
+     *
+     * @var array{error: int, exception: int}|null
+     */
+    private static ?array $prepared = null;
+
+    /** The ID of the coroutine PHPUnit runs on, as of the first test it prepares. */
+    private static int $runner = -1;
+
+    /**
+     * The depths the next coroutine to start takes for the base of its first slice instead of
+     * the current ones; see bodyOwnsPreparationHandlers().
+     *
+     * @var array{error: int, exception: int}|null
+     */
+    private static ?array $inherited = null;
+
+    /**
+     * Coroutine IDs whose creator waits for them to finish; see joining().
+     *
+     * @var array<int, true>
+     */
+    private static array $joined = [];
+
+    /**
+     * Per coroutine ID in $joined: the handlers it still held when it finished, for handBack().
+     *
+     * @var array<int, array{error: list<callable>, exception: list<callable>}>
+     */
+    private static array $left = [];
+
+    /**
      * Verdicts PHPUnit already emitted itself, so the deferred pass never repeats one.
      *
      * @var array<string, array<string, true>>
@@ -211,6 +245,124 @@ final class HandlerIsolation
     public static function record(Test $test): void
     {
         self::$tests[$test->id()] = $test;
+        self::$prepared           = null;
+    }
+
+    /**
+     * PHPUnit starts to prepare a test: what the shared stacks hold now is what its snapshot is
+     * about to record, and everything pushed from here on is the test's own -- by setUp() and
+     * the other before-test hooks on the coroutine PHPUnit runs on, by the body in its own.
+     * Called from the Test\PreparationStarted subscriber.
+     */
+    public static function testPreparing(): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        self::$inherited = null;
+        self::$runner    = self::cid();
+        self::$prepared  = self::$runnerBase !== null ? null : [
+            'error'     => count(self::readErrorHandlers()),
+            'exception' => count(self::readExceptionHandlers()),
+        ];
+    }
+
+    /**
+     * The coroutine about to be created runs the body of an automatic-approach test, and its
+     * relocated tearDown()/#[After] hooks after it: a handler setUp() registered -- on the
+     * coroutine PHPUnit runs on -- is the body's from here on, exactly as one the body registers
+     * itself. Without this it stayed on the shared stack as nobody's: PHPUnit found it there at
+     * the body's first yield, reported the test and removed it, the body went on without it,
+     * and the restore call in tearDown() popped PHPUnit's handler. Called from
+     * TestCase::invokeTestMethod(), right before the body's coroutine is created; the new
+     * coroutine's first sliceStarted() takes the depths.
+     */
+    public static function bodyOwnsPreparationHandlers(): void
+    {
+        self::$inherited = self::$enabled ? self::$prepared : null;
+    }
+
+    /**
+     * The creator of the coroutine is about to wait for it to finish. What the coroutine still
+     * holds then is not reported by counit: the creator goes on in the same test, so the
+     * handlers go back on the shared stack (handBack()), where the rest of the test -- a
+     * tearDown() PHPUnit invokes itself, for a joined automatic-approach test -- can still
+     * remove them and PHPUnit's own check, which is still to come, judges what is left.
+     */
+    public static function joining(mixed $cid): void
+    {
+        if (!self::$enabled || !is_int($cid) || $cid <= 0) {
+            return;
+        }
+
+        self::$joined[$cid] = true;
+
+        // A manual-approach test: the handlers setUp() and the test method registered are on
+        // the shared stack as the property of the coroutine PHPUnit runs on, below the
+        // converting handler counit is about to put there for the wait, so the body would go
+        // on without them. That coroutine does nothing until the body has finished: they are
+        // the body's for the wait. (The body of an automatic-approach test has them already.)
+        $me = self::cid();
+        if (self::$prepared === null || self::$runnerBase !== null || $me !== self::$runner) {
+            return;
+        }
+
+        // Suspended where counit observes it, or adopted; otherwise it has finished.
+        $observed = isset(self::$mine[$cid]) && !isset(self::$untrusted[$cid]);
+        if (!$observed && !isset(self::$untrusted[$cid])) {
+            return;
+        }
+
+        $error = array_slice(self::readErrorHandlers(), self::$prepared['error']);
+        foreach ($error as $ignored) {
+            restore_error_handler();
+        }
+
+        $exception = array_slice(self::readExceptionHandlers(), self::$prepared['exception']);
+        foreach ($exception as $ignored) {
+            restore_exception_handler();
+        }
+
+        if ($error === [] && $exception === []) {
+            return;
+        }
+
+        if ($observed) {
+            self::$mine[$cid] = [
+                'error'     => array_merge($error, self::$mine[$cid]['error']),
+                'exception' => array_merge($exception, self::$mine[$cid]['exception']),
+            ];
+
+            return;
+        }
+
+        self::$held[$cid] = [
+            'error'     => array_merge($error, self::$held[$cid]['error'] ?? []),
+            'exception' => array_merge($exception, self::$held[$cid]['exception'] ?? []),
+        ];
+        self::$doubtsAtAdoption[$cid] ??= self::$doubts;
+    }
+
+    /**
+     * The creator's wait is over and it runs again: put back what the joined coroutine left.
+     */
+    public static function handBack(mixed $cid): void
+    {
+        if (!is_int($cid)) {
+            return;
+        }
+
+        $left = self::$left[$cid] ?? null;
+        unset(self::$joined[$cid], self::$left[$cid]);
+
+        foreach ($left['error'] ?? [] as $handler) {
+            set_error_handler($handler);
+        }
+
+        foreach ($left['exception'] ?? [] as $handler) {
+            set_exception_handler($handler);
+        }
     }
 
     /**
@@ -233,6 +385,10 @@ final class HandlerIsolation
         if (!self::$enabled) {
             return;
         }
+
+        // Meant for the first slice of the coroutine created next, which is this one.
+        $inherited       = self::$inherited;
+        self::$inherited = null;
 
         $cid = self::cid();
         if ($cid <= 0 || isset(self::$untrusted[$cid])) {
@@ -257,6 +413,15 @@ final class HandlerIsolation
             'error'     => count(self::readErrorHandlers()) - count(self::$mine[$cid]['error'] ?? []),
             'exception' => count(self::readExceptionHandlers()) - count(self::$mine[$cid]['exception'] ?? []),
         ];
+
+        // What setUp() registered for this test is the body's own; see
+        // bodyOwnsPreparationHandlers().
+        if ($inherited !== null) {
+            self::$sliceStart[$cid] = [
+                'error'     => min(self::$sliceStart[$cid]['error'], $inherited['error']),
+                'exception' => min(self::$sliceStart[$cid]['exception'], $inherited['exception']),
+            ];
+        }
 
         // They are on the shared stacks again, and the coroutine may pop them: nothing is lifted
         // on its behalf until its next sliceEnded(). Until then it may also yield and resume
@@ -288,6 +453,9 @@ final class HandlerIsolation
      */
     public static function adopt(mixed $cid): void
     {
+        // Not taken when the coroutine could not be created.
+        self::$inherited = null;
+
         // Only for a coroutine the one PHPUnit runs on created: a nested one can resume while
         // its creator runs, where no stand-in is on the stack.
         if (!self::$enabled || !is_int($cid) || self::$runnerBase !== null) {
@@ -543,9 +711,9 @@ final class HandlerIsolation
                 $found = self::lookForUnknownHandlers($kind, $attributable);
 
                 if ($attributable) {
-                    $leaked[$kind] = array_filter($found, static fn (callable $handler): bool => !in_array($handler, self::$ownerless[$kind], true)) !== [];
+                    $leaked[$kind] = array_values(array_filter($found, static fn (callable $handler): bool => !in_array($handler, self::$ownerless[$kind], true)));
                 } else {
-                    $leaked[$kind]          = false;
+                    $leaked[$kind]          = [];
                     self::$ownerless[$kind] = $found;
                 }
             }
@@ -553,6 +721,7 @@ final class HandlerIsolation
             // What is still kept for the coroutine it never removed: its leak. The stand-ins
             // go with it. Silence where that is not proven: the coroutine may have popped a
             // handler of unknown owner where it meant its own.
+            $left = ['error' => [], 'exception' => []];
             if (isset(self::$held[$cid])) {
                 $proven = self::$doubts === self::$doubtsAtAdoption[$cid];
 
@@ -563,16 +732,25 @@ final class HandlerIsolation
                         if ($proven) {
                             $messages[] = $message;
                         }
+
+                        // Handed back to a creator that waits even where it is not proven: its
+                        // own handlers are among them.
+                        $left[$kind] = self::$held[$cid][$kind];
                     }
                 }
             }
 
-            if ($leaked['error']) {
-                $messages[] = self::ERROR_LEAK;
+            foreach (['error' => self::ERROR_LEAK, 'exception' => self::EXC_LEAK] as $kind => $message) {
+                if ($leaked[$kind] !== []) {
+                    $messages[]  = $message;
+                    $left[$kind] = array_merge($left[$kind], $leaked[$kind]);
+                }
             }
 
-            if ($leaked['exception']) {
-                $messages[] = self::EXC_LEAK;
+            // A joined coroutine's leak is handed back to its creator instead; see joining().
+            if (isset(self::$joined[$cid])) {
+                self::$left[$cid] = $left;
+                $messages         = [];
             }
 
             if ($testId !== null && $messages !== []) {
@@ -593,6 +771,12 @@ final class HandlerIsolation
         }
 
         self::sliceEnded();
+
+        // A joined coroutine's leak is handed back to its creator instead; see joining().
+        if (isset(self::$joined[$cid])) {
+            self::$left[$cid] = ['error' => self::$mine[$cid]['error'] ?? [], 'exception' => self::$mine[$cid]['exception'] ?? []];
+            unset(self::$mine[$cid]);
+        }
 
         if ($testId !== null) {
             $messages = [];

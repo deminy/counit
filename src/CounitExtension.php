@@ -238,6 +238,9 @@ final class CounitExtension implements Extension
                     }
 
                     Attribution::testStarting($test->id());
+                    // The handler stacks as PHPUnit's snapshot, taken right after this event,
+                    // records them; see HandlerIsolation::testPreparing().
+                    HandlerIsolation::testPreparing();
                     TestCase::markTestPreparationStarted();
                 }
             });
