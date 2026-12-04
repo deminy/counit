@@ -17,12 +17,11 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * after a sleep or an IO call was flagged although it does contribute -- and failed a
  * --fail-on-risky run that passes under PHPUnit.
  *
- * Whether such a test contributed cannot be decided after the fact: its post-yield lines are
- * collected in whichever window is open when its coroutine resumes (another test's, or the
- * drain window; see Coverage), together with the lines of every other coroutine that ran there,
- * and neither Swoole nor the coverage drivers tell which coroutine executed a line. Withdrawing
- * the verdict of every test that yielded would silence the check for exactly the tests counit
- * is for. So, like --disallow-test-output and --enforce-time-limit, the option joins every test
+ * Whether such a test contributed is decided by PHPUnit from the window it opened, which closes
+ * at the body's first yield. Coverage attributes the post-yield lines to their test only where
+ * it can prove the owner, and only when the suite has coverage metadata (see Coverage);
+ * PHPUnit's check has already run by then. Withdrawing the verdict of every test that yielded
+ * would silence the check for exactly the tests counit is for. So, like --disallow-test-output and --enforce-time-limit, the option joins every test
  * while code coverage is collected: PHPUnit's strictness at PHPUnit's speed (STDERR notice). A
  * run that does not collect coverage is not affected -- PHPUnit does not check there either --
  * and as a side effect the per-test coverage data of a joined run is exact.
