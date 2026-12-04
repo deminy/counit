@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Selected as a directory, and as a file together with the no-configuration option; see
+     the "Test Late Output Stream" step of the compatibility workflow. -->
+<phpunit bootstrap="../../../bootstrap.php" failOnRisky="true">
+    <extensions>
+        <extension class="Deminy\Counit\CounitExtension"/>
+    </extensions>
+</phpunit>

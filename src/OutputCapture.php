@@ -43,6 +43,13 @@ final class OutputCapture
     private static $nextHandle = 0;
 
     /**
+     * Whether the run prints to STDERR; null until first needed. See printLate().
+     *
+     * @var bool|null
+     */
+    private static $toStderr;
+
+    /**
      * Opens a capture buffer on the current coroutine.
      */
     public static function start(): int
@@ -115,5 +122,36 @@ final class OutputCapture
         for ($i = 0; $i < $delta; $i++) {
             ob_start();
         }
+    }
+
+    /**
+     * Prints output a test body produced after PHPUnit had closed the test's own buffer (a
+     * manual-approach body that ended after its first yield). PHPUnit's result printer writes
+     * a test's output to the stream the run prints to -- STDERR with --stderr or the XML
+     * configuration's stderr="true" -- and a plain echo always went to STDOUT, where a blocking
+     * run prints nothing. The setting is read from the command line and the configuration file
+     * (see Helper::xmlConfigurationAttributes()): PHPUnit 8/9 offer no public accessor for it.
+     */
+    public static function printLate(string $output): void
+    {
+        if ($output === '') {
+            return;
+        }
+
+        if (self::$toStderr === null) {
+            $argv           = Helper::optionArguments(isset($_SERVER['argv']) && is_array($_SERVER['argv']) ? $_SERVER['argv'] : []);
+            $attributes     = Helper::xmlConfigurationAttributes($argv);
+            self::$toStderr = in_array('--stderr', $argv, true)
+                || in_array(isset($attributes['stderr']) ? $attributes['stderr'] : '', ['true', '1'], true);
+        }
+
+        if (self::$toStderr) {
+            // STDERR is excluded from the coroutine hooks, so this cannot yield.
+            fwrite(STDERR, $output);
+
+            return;
+        }
+
+        echo $output;
     }
 }

@@ -66,6 +66,77 @@ class Helper
     }
 
     /**
+     * The command-line arguments PHPUnit reads its options from: everything before a bare "--",
+     * which ends option parsing. What follows it is never an option, however it is spelled.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     *
+     * @param array<mixed> $argv
+     *
+     * @return array<mixed>
+     */
+    public static function optionArguments(array $argv): array
+    {
+        $end = array_search('--', array_values($argv), true);
+
+        return $end === false ? array_values($argv) : array_slice(array_values($argv), 0, (int) $end);
+    }
+
+    /**
+     * The attributes of the <phpunit> element of the XML configuration file this run uses,
+     * resolved the way PHPUnit resolves it: an explicit -c/--configuration option first (a file,
+     * or a directory holding phpunit.xml / phpunit.xml.dist), then phpunit.xml / phpunit.xml.dist
+     * in the working directory unless --no-configuration is given -- which does not switch an
+     * explicit option off.
+     * For run-level settings PHPUnit 8/9 expose through no public accessor; a command-line
+     * option wins by being present, otherwise the attribute decides.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     *
+     * @param array<mixed> $argv
+     *
+     * @return array<string, string>
+     */
+    public static function xmlConfigurationAttributes(array $argv): array
+    {
+        $argv       = self::optionArguments($argv);
+        $attributes = [];
+        $configFile = null;
+        foreach ($argv as $i => $arg) {
+            if (!is_string($arg)) {
+                continue;
+            }
+            if ($arg === '-c' || $arg === '--configuration') {
+                $configFile = isset($argv[$i + 1]) && is_string($argv[$i + 1]) ? $argv[$i + 1] : null;
+            } elseif (strpos($arg, '--configuration=') === 0) {
+                $configFile = substr($arg, strlen('--configuration='));
+            } elseif (strpos($arg, '-c') === 0 && $arg !== '-c' && strpos($arg, '--') !== 0) {
+                $configFile = substr($arg, 2);
+            }
+        }
+        if ($configFile !== null && is_dir($configFile)) {
+            $directory  = rtrim($configFile, '/\\');
+            $configFile = is_file($directory . '/phpunit.xml') ? $directory . '/phpunit.xml' : $directory . '/phpunit.xml.dist';
+        } elseif ($configFile === null && !in_array('--no-configuration', $argv, true)) {
+            if (is_file('phpunit.xml')) {
+                $configFile = 'phpunit.xml';
+            } elseif (is_file('phpunit.xml.dist')) {
+                $configFile = 'phpunit.xml.dist';
+            }
+        }
+        if ($configFile !== null && is_file($configFile)) {
+            $xml = @simplexml_load_file($configFile);
+            if ($xml !== false) {
+                foreach ($xml->attributes() as $name => $value) {
+                    $attributes[(string) $name] = (string) $value;
+                }
+            }
+        }
+
+        return $attributes;
+    }
+
+    /**
      * Announces a degradation once per process (per $reason), on STDERR -- excluded from the
      * coroutine hooks, so writing it cannot yield. counit reads several PHPUnit internals by
      * reflection; when one of them changes, the affected feature falls back to counit's

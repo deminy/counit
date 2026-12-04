@@ -387,9 +387,10 @@ class Counit
                         // it has not returned from create() yet, or it is waiting on the join.
                         // Otherwise PHPUnit already stopped the buffer and the output can only go
                         // where it went before this fix -- straight to the terminal, just in one
-                        // batch instead of interleaved.
+                        // batch instead of interleaved; see OutputCapture::printLate() for the
+                        // stream.
                         if ($alreadyReturned && !$joining) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanNot.alwaysTrue
-                            echo $capturedOutput;
+                            OutputCapture::printLate($capturedOutput);
                             $capturedOutput = '';
                         }
                     }

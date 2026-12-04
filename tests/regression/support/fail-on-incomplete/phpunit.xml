@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- failOnIncomplete and failOnSkipped, which only the later PHPUnit 9 releases know; see the
+     "Test Late Output Stream" step of the compatibility workflow. -->
+<phpunit bootstrap="../../../bootstrap.php" failOnIncomplete="true" failOnSkipped="true">
+    <extensions>
+        <extension class="Deminy\Counit\CounitExtension"/>
+    </extensions>
+</phpunit>

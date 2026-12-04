@@ -248,49 +248,24 @@ if (extension_loaded('swoole') && !$repeatRequested) {
         }
     }
     if ($code === 0 && $testResult !== null) {
-        $argv       = $_SERVER['argv'];
-        $attributes = [];
-        if (!in_array('--no-configuration', $argv, true)) {
-            // Resolve the configuration file the same way PHPUnit does: an explicit option first,
-            // then phpunit.xml / phpunit.xml.dist in the working directory.
-            $configFile = null;
-            foreach ($argv as $i => $arg) {
-                if ($arg === '-c' || $arg === '--configuration') {
-                    $configFile = $argv[$i + 1] ?? null;
-                } elseif (strpos($arg, '--configuration=') === 0) {
-                    $configFile = substr($arg, strlen('--configuration='));
-                } elseif (strpos($arg, '-c') === 0 && $arg !== '-c' && strpos($arg, '--') !== 0) {
-                    $configFile = substr($arg, 2);
-                }
-            }
-            if ($configFile === null) {
-                if (is_file('phpunit.xml')) {
-                    $configFile = 'phpunit.xml';
-                } elseif (is_file('phpunit.xml.dist')) {
-                    $configFile = 'phpunit.xml.dist';
-                }
-            }
-            if ($configFile !== null && is_file($configFile)) {
-                $xml = @simplexml_load_file($configFile);
-                if ($xml !== false) {
-                    foreach ($xml->attributes() as $name => $value) {
-                        $attributes[(string) $name] = (string) $value;
-                    }
-                }
-            }
-        }
+        $argv       = Deminy\Counit\Helper::optionArguments($_SERVER['argv']);
+        $attributes = Deminy\Counit\Helper::xmlConfigurationAttributes($argv);
 
         // A command-line option wins by being present; otherwise the XML attribute decides, the
-        // same precedence PHPUnit itself applies. (PHPUnit 8 supports only the risky and warning
-        // members of this family; the others are rejected by its own option parsing up front.)
+        // same precedence PHPUnit itself applies.
         $failOn = static function (string $option, string $attribute) use ($argv, $attributes): bool {
             return in_array('--fail-on-' . $option, $argv, true)
                 || in_array($attributes[$attribute] ?? '', ['true', '1'], true);
         };
 
+        // The incomplete and skipped members of this family came late in PHPUnit 9, after its
+        // XML configuration classes: older releases reject the options up front and ignore the
+        // attributes (the run exits 0), so counit must not act on them there either.
+        $failOnIncompleteAndSkipped = method_exists('PHPUnit\\TextUI\\XmlConfiguration\\PHPUnit', 'failOnIncomplete');
+
         if (($failOn('risky', 'failOnRisky') && !$testResult->allHarmless())
-            || ($failOn('incomplete', 'failOnIncomplete') && $testResult->notImplementedCount() > 0)
-            || ($failOn('skipped', 'failOnSkipped') && $testResult->skippedCount() > 0)
+            || ($failOnIncompleteAndSkipped && $failOn('incomplete', 'failOnIncomplete') && $testResult->notImplementedCount() > 0)
+            || ($failOnIncompleteAndSkipped && $failOn('skipped', 'failOnSkipped') && $testResult->skippedCount() > 0)
             || ($failOn('warning', 'failOnWarning') && $testResult->warningCount() > 0)
         ) {
             $code = 1;

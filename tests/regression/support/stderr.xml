@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A run that prints to STDERR by configuration; see LateOutputStreamManualTest. -->
+<phpunit bootstrap="../../bootstrap.php" stderr="true">
+    <extensions>
+        <extension class="Deminy\Counit\CounitExtension"/>
+    </extensions>
+</phpunit>

@@ -726,6 +726,61 @@ jobs:
           if grep -qF 'already been reported as passed' /tmp/late-teardown.err; then exit 1; fi
           if grep -qF 'counit notice:' /tmp/late-teardown.err; then exit 1; fi
 
+      - name: Test Late Output Stream
+        # A manual-approach body that ends after its first yield has its output printed by
+        # counit, PHPUnit having closed the test's buffer already. It must go where the run
+        # prints: STDOUT by default, STDERR with --stderr or stderr="true" in the XML
+        # configuration, as a blocking run's test output does (it used to go to STDOUT always).
+        run: |
+          check() {
+            stream="$1"; shift
+            rc=0
+            ./counit "$@" tests/regression/LateOutputStreamManualTest.php > /tmp/stream.out 2> /tmp/stream.err || rc=$?
+            cat /tmp/stream.out /tmp/stream.err
+            test "$rc" -eq 0
+            if [ "$stream" = err ]; then here=/tmp/stream.err; there=/tmp/stream.out; else here=/tmp/stream.out; there=/tmp/stream.err; fi
+            grep -qF 'OK (2 tests, 2 assertions)' "$here"
+            grep -qF 'late output of a manual-approach test' "$here"
+            grep -qF 'early output of a manual-approach test' "$here"
+            grep -qF 'more late output' "$here"
+            if grep -qF 'output' "$there"; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/stream.err; then exit 1; fi
+          }
+          check out -c phpunit.xml.dist
+          check err -c phpunit.xml.dist --stderr
+          check err -c tests/regression/support/stderr.xml
+          check err --configuration=tests/regression/support/stderr.xml
+          check err -c tests/regression/support/stderr.xml --no-configuration
+          # The same lookup serves the script's --fail-on-* exit-code alignment. It used to miss
+          # a configuration selected as a directory, and one given together with
+          # --no-configuration (which only switches the default lookup off): exit code 0 where
+          # PHPUnit exits 1 for failOnRisky="true" and a risky test.
+          for selection in '-c tests/regression/support/fail-on-risky' '-c tests/regression/support/fail-on-risky/phpunit.xml --no-configuration'; do
+            rc=0
+            # shellcheck disable=SC2086
+            ./counit $selection tests/regression/DependsRiskyProducerTest.php > /tmp/stream.out 2> /tmp/stream.err || rc=$?
+            cat /tmp/stream.out /tmp/stream.err
+            test "$rc" -eq 1
+            grep -qF 'Tests: 2, Assertions: 0, Skipped: 1, Risky: 1.' /tmp/stream.out
+          done
+          # failOnIncomplete and failOnSkipped exist only in the later PHPUnit 9 releases; an
+          # older one ignores the attributes and exits 0, and counit used to exit 1 there. The
+          # expected exit code is plain PHPUnit's, whatever the installed release makes of them.
+          expected=0
+          ./vendor/bin/phpunit -c tests/regression/support/fail-on-incomplete tests/regression/LateSkipTest.php > /dev/null 2>&1 || expected=$?
+          rc=0
+          ./counit -c tests/regression/support/fail-on-incomplete tests/regression/LateSkipTest.php > /tmp/stream.out 2> /tmp/stream.err || rc=$?
+          cat /tmp/stream.out /tmp/stream.err
+          test "$rc" -eq "$expected"
+          grep -qF 'Tests: 3, Assertions: 0, Skipped: 2, Incomplete: 1.' /tmp/stream.out
+          # A bare "--" ends PHPUnit's option parsing: what follows it selects neither the
+          # stream nor a configuration.
+          php -r 'require "vendor/autoload.php";
+            $argv = ["counit", "-c", "tests/regression/support/fail-on-risky", "--", "--stderr", "-c", "tests/regression/support/stderr.xml"];
+            $attributes = Deminy\Counit\Helper::xmlConfigurationAttributes($argv);
+            exit(Deminy\Counit\Helper::optionArguments($argv) === ["counit", "-c", "tests/regression/support/fail-on-risky"]
+                && ($attributes["failOnRisky"] ?? "") === "true" && !isset($attributes["stderr"]) ? 0 : 1);'
+
       - name: Test Late Verdict Order And Error Listings
         # Verdicts that only become known after a test's first yield are handed to PHPUnit at
         # the end of the run. They used to arrive in the order the coroutines finished, skips
