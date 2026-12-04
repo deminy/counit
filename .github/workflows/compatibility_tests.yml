@@ -1590,6 +1590,47 @@ jobs:
                                      grep -qF 'deliberate tearDown() error' /tmp/late-fail.log ;;
             esac
           done
+          # The replay needs PHPUnit internals. When one is gone the verdicts must not degrade
+          # without a word: counit says so once, lists them after the summary and, for a failure
+          # or an error, exits non-zero. Two internals are broken in turn, in the classes
+          # themselves, which are put back when the step ends, however it ends: the result
+          # collector's `prepared` flag (nothing is replayed) and the JUnit logger's shield (the
+          # logger throws on the replayed event, which PHPUnit's summary has counted by then).
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+            cp src/LateSkips.php /tmp/LateSkips.php.orig
+            cp src/JunitXmlCorrector.php /tmp/JunitXmlCorrector.php.orig
+            trap 'cp /tmp/LateSkips.php.orig src/LateSkips.php; cp /tmp/JunitXmlCorrector.php.orig src/JunitXmlCorrector.php' EXIT
+            php -r '$f = "src/LateSkips.php"; $s = file_get_contents($f); $t = str_replace("\$collector, \x27prepared\x27)", "\$collector, \x27preparedGone\x27)", $s); if ($t === $s) { exit(1); } file_put_contents($f, $t);'
+            for target in LateFailureTest LateSkipTest; do
+              rc=0
+              ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/late-fail.log 2> /tmp/late-fail.err || rc=$?
+              # Shown under another prefix: the notice is provoked here, not a finding.
+              cat /tmp/late-fail.log; sed 's/^counit notice:/provoked notice:/' /tmp/late-fail.err
+              test "$(grep -cF 'counit notice: could not report a failure, error, skip or incomplete' /tmp/late-fail.err)" -eq 1
+              test "$(grep -cF 'counit notice:' /tmp/late-fail.err)" -eq 1
+              case "$target" in
+                LateFailureTest) test "$rc" -eq 1
+                                 grep -qF 'testFailsAfterYield: deliberate failure after the yield' /tmp/late-fail.err
+                                 grep -qF 'testErrorsAfterYield: deliberate error after the yield' /tmp/late-fail.err ;;
+                LateSkipTest)    test "$rc" -eq 0
+                                 grep -qF 'testSkippedAfterYield' /tmp/late-fail.err
+                                 grep -qF 'testIncompleteAfterYield' /tmp/late-fail.err ;;
+              esac
+            done
+            cp /tmp/LateSkips.php.orig src/LateSkips.php
+            php -r '$f = "src/JunitXmlCorrector.php"; $s = file_get_contents($f); $t = str_replace("\x27testSuiteFailures\x27, \x27testSuiteLevel\x27] as", "\x27testSuiteFailures\x27, \x27testSuiteLevelGone\x27] as", $s); if ($t === $s) { exit(1); } file_put_contents($f, $t);'
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/late-fail-junit.xml tests/regression/LateFailureTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || rc=$?
+            cat /tmp/late-fail.log; sed 's/^counit notice:/provoked notice:/' /tmp/late-fail.err
+            test "$rc" -ne 0
+            test "$(grep -cF 'was rejected by one of PHPUnit' /tmp/late-fail.err)" -eq 1
+            test "$(grep -cF 'counit notice:' /tmp/late-fail.err)" -eq 1
+            grep -qF 'testFailsAfterYield: deliberate failure after the yield' /tmp/late-fail.err
+            cp /tmp/JunitXmlCorrector.php.orig src/JunitXmlCorrector.php
+            trap - EXIT
+            cmp -s /tmp/LateSkips.php.orig src/LateSkips.php
+            cmp -s /tmp/JunitXmlCorrector.php.orig src/JunitXmlCorrector.php
+          fi
           # Every test with a late verdict gets its progress marker, as in blocking mode (there
           # interleaved, here trailing the progress line), one per test and in the order the
           # tests were started in: with the dots and the counter taken out, the progress line is

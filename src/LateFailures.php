@@ -147,6 +147,8 @@ final class LateFailures
                 } catch (\Throwable) {
                     // A logger rejected the replay: leave the entry to the script's block --
                     // degraded, never a crashed run (nor a silently dropped failure).
+                    LateSkips::announceRejectedReplay();
+
                     continue;
                 }
 

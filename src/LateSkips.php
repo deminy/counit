@@ -132,7 +132,9 @@ final class LateSkips
                 } catch (\Throwable) {
                     // A logger rejected the replay (a stateful writer whose run scope has closed,
                     // reached through a shape the shield above does not know): leave the entry to
-                    // the script's notice -- degraded, never a crashed run.
+                    // the script's notice -- degraded, never a crashed run, and never silently.
+                    self::announceRejectedReplay();
+
                     continue;
                 }
 
@@ -154,8 +156,8 @@ final class LateSkips
     /**
      * Sets the result collector's `prepared` flag and returns its previous value, or null when
      * PHPUnit's internals have changed (in which case nothing is emitted rather than the Tests:
-     * count breaking). Shared with LateFailures, whose Test\Errored emits hit the same
-     * unprepared numberOfTestsRun bump.
+     * count breaking, and a notice says so once). Shared with LateFailures, whose Test\Errored
+     * emits hit the same unprepared numberOfTestsRun bump.
      *
      * @internal this method is not covered by the backward compatibility promise for counit
      */
@@ -165,16 +167,36 @@ final class LateSkips
             $collector = (new \ReflectionProperty(TestResultFacade::class, 'collector'))->getValue();
 
             if (!is_object($collector)) {
-                return null;
+                throw new \UnexpectedValueException('Unable to obtain PHPUnit\'s test result collector.');
             }
 
             $property = new \ReflectionProperty($collector, 'prepared');
             $previous = $property->getValue($collector);
+            if (!is_bool($previous)) {
+                throw new \UnexpectedValueException('Unable to read the `prepared` flag of PHPUnit\'s test result collector.');
+            }
             $property->setValue($collector, $prepared);
 
-            return is_bool($previous) ? $previous : null;
+            return $previous;
         } catch (\Throwable) {
+            Helper::notice('late-verdicts', 'could not report a failure, error, skip or incomplete that a test reached after its first yield through PHPUnit (PHPUnit\'s internals have changed); such verdicts are missing from PHPUnit\'s summary and listings, and are listed after the summary instead.');
+
             return null;
         }
+    }
+
+    /**
+     * Says once that one of PHPUnit's own subscribers threw on a replayed verdict (a stateful
+     * logger whose run scope has closed, reached through a shape shieldLogger() does not know).
+     * The subscribers before it -- the result collector among them -- have usually seen the
+     * event, so the verdict tends to be in PHPUnit's summary AND in the block the `counit` script
+     * prints after it; without this notice nothing explained the repetition. Shared with
+     * LateFailures.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function announceRejectedReplay(): void
+    {
+        Helper::notice('late-verdicts-replay', 'a failure, error, skip or incomplete that a test reached after its first yield was rejected by one of PHPUnit\'s subscribers when reported through PHPUnit (PHPUnit\'s internals have changed); such verdicts are listed after the summary as well, and reports may miss them.');
     }
 }
