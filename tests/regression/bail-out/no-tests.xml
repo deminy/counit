@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Selects no test at all: PHPUnit prints its help and exits 1. See "Test Invocations That Run No Tests". -->
+<phpunit bootstrap="../../../vendor/autoload.php">
+</phpunit>

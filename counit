@@ -131,26 +131,29 @@ if (extension_loaded('swoole') && Deminy\Counit\Helper::invocationRunsTests($_SE
 
     $code = 0;
     Swoole\Coroutine\run(static function () use (&$code): void {
+        // What PHPUnit prints while it handles an exit() Swoole intercepted is swallowed, and the
+        // exit's own status kept; see Deminy\Counit\InterceptedExit.
+        Deminy\Counit\InterceptedExit::watch();
+
         try {
             // PHPUnit 10 removed PHPUnit\TextUI\Command; PHPUnit\TextUI\Application::run() is the
             // replacement. It returns the exit code instead of calling exit() itself, so it is
             // safe to invoke inside a coroutine.
             $code = (new PHPUnit\TextUI\Application())->run($_SERVER['argv']);
         } catch (Swoole\ExitException $e) {
-            // PHPUnit bailed out through a direct exit() on a path the pre-flight routing above
-            // could not predict -- the class of exits discovered only after the CLI parse: a
-            // malformed or unreadable XML configuration, a missing bootstrap script, a
-            // test-suite <directory> that does not exist on disk, and their kin. Swoole
-            // intercepts exit() inside a coroutine and throws this instead; without the catch,
-            // the exception would escape the coroutine and kill the run with a raw fatal
-            // backtrace. Honor the exit status instead. (PHPUnit's catch-all has usually
-            // re-classified the original bail-out as an internal error by this point, so the
-            // status is its crash code, 255, and the output carries its crash block reading
-            // "Message: swoole exit" -- the clean message printed before the bail-out is intact
-            // either way.)
-            $status = $e->getStatus();
-            $code   = is_int($status) ? $status : 255;
+            // PHPUnit ended the invocation through a direct exit() on a path the pre-flight routing
+            // above could not predict -- the class of exits discovered only after the CLI parse:
+            // a malformed or unreadable XML configuration, a missing bootstrap script, a
+            // test-suite <directory> that does not exist on disk, a configuration that selects
+            // no test, and their kin. Swoole intercepts exit() inside a coroutine and throws
+            // this instead; PHPUnit's catch-all takes the exception for an internal error,
+            // prints a crash report and exits again, with its crash code 255 -- which is the
+            // exception caught here. InterceptedExit has swallowed that report and knows the
+            // status of the first exit(), so the invocation ends as it does in blocking mode;
+            // where it could not, the status is PHPUnit's crash code and the report is printed.
+            $code = Deminy\Counit\InterceptedExit::status($e);
         } finally {
+            Deminy\Counit\InterceptedExit::unwatch();
             Swoole\Timer::clearAll();
         }
     });

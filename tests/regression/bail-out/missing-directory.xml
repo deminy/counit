@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The test-suite directory does not exist. See "Test Invocations That Run No Tests". -->
+<phpunit bootstrap="../../../vendor/autoload.php">
+    <testsuites>
+        <testsuite name="regression">
+            <directory>does-not-exist</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

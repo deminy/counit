@@ -1413,6 +1413,53 @@ jobs:
             grep -qF 'Tests: 2, Assertions: 1, Errors: 1.' /tmp/vs.log
           fi
 
+      - name: Test Invocations That Run No Tests
+        # PHPUnit ends an invocation that runs no tests by calling exit() itself, which Swoole
+        # intercepts inside a coroutine: PHPUnit then mistakes its own exit for a crash, prints
+        # "An error occurred inside PHPUnit" and exits 255. counit keeps the invocations it can
+        # identify from the command line out of the scheduler (Helper::invocationRunsTests()) and
+        # recovers the rest -- a bail-out PHPUnit only finds after loading the XML configuration --
+        # from PHPUnit's crash report (Deminy\Counit\InterceptedExit). Either way the output and
+        # the exit code must be those of plain PHPUnit, which runs in the same job without the
+        # scheduler: each invocation is run through both and compared byte for byte, so the
+        # expected messages need no knowledge of the PHPUnit version. The exit codes are pinned
+        # as well (a comparison alone would pass if both were broken), and no invocation may
+        # print a "counit notice:" line. PHPUnit 13.5 prints its crash report in one piece, from
+        # which the status can only be read while PHP shows trace arguments; setup-php's
+        # production php.ini hides them, hence the -d option.
+        run: |
+          check() {
+            expected=$1; shift
+            rc_plain=0; rc_counit=0
+            ./vendor/bin/phpunit "$@" > /tmp/norun-plain.log 2> /tmp/norun-plain.err || rc_plain=$?
+            php -d zend.exception_ignore_args=0 ./counit "$@" > /tmp/norun-counit.log 2> /tmp/norun-counit.err || rc_counit=$?
+            echo "--- $* (expected exit code $expected; phpunit $rc_plain, counit $rc_counit)"
+            cat /tmp/norun-counit.log /tmp/norun-counit.err
+            test "$rc_plain" -eq "$expected"
+            test "$rc_counit" -eq "$expected"
+            cmp /tmp/norun-plain.log /tmp/norun-counit.log
+            cmp /tmp/norun-plain.err /tmp/norun-counit.err
+            if grep -qF 'counit notice:' /tmp/norun-counit.err; then exit 1; fi
+          }
+          # Routed before the scheduler starts.
+          check 0 --version
+          check 0 --help
+          check 0 -c phpunit.xml.dist --list-suites
+          check 0 -c phpunit.xml.dist --list-tests tests/regression/LateFailureTest.php
+          check 2 --no-such-option
+          check 2 -c phpunit.xml.dist tests/regression/DoesNotExistTest.php
+          check 2 -c tests/regression/bail-out/does-not-exist.xml
+          # Found by PHPUnit after it loaded the XML configuration.
+          check 2 -c tests/regression/bail-out/malformed.xml
+          check 2 -c tests/regression/bail-out/missing-bootstrap.xml
+          check 2 -c tests/regression/bail-out/missing-directory.xml
+          check 1 -c tests/regression/bail-out/no-tests.xml
+          # Output that only looks like PHPUnit's crash report -- here a bootstrap script's -- is
+          # not swallowed, and what follows it is not either.
+          check 2 -c tests/regression/bail-out/crash-report-lookalike.xml
+          grep -qF 'An error occurred inside PHPUnit.' /tmp/norun-counit.log
+          grep -qF 'not found' /tmp/norun-counit.log
+
       - name: Test Signals While Waiting
         # PHPUnit aborts a test with an exception thrown by its SIGALRM handler when a time limit
         # is exceeded (--timeout for the run, PHPUnit 13.4+; --enforce-time-limit for a test), and

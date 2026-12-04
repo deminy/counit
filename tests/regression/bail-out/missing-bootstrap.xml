@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The bootstrap script does not exist. See "Test Invocations That Run No Tests". -->
+<phpunit bootstrap="does-not-exist.php">
+    <testsuites>
+        <testsuite name="regression">
+            <file>../LateFailureTest.php</file>
+        </testsuite>
+    </testsuites>
+</phpunit>

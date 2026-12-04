@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Deliberately malformed: the root element is never closed. See "Test Invocations That Run No Tests". -->
+<phpunit>
+    <testsuites>

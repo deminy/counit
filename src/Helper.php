@@ -114,12 +114,13 @@ class Helper
      * surprise (changed internals, an accessor gone) the concurrent path is kept, so a real test
      * run can never be silently downgraded to blocking speed.
      *
-     * PHPUnit bail-outs the probe cannot see are caught by the script's Swoole\ExitException
-     * handler instead: any exit discovered only after the CLI parse -- a malformed or unreadable
-     * XML configuration, a missing bootstrap script, a test-suite <directory> that does not
-     * exist on disk, and their kin. Those runs keep their clean PHPUnit message but gain
-     * PHPUnit's crash block (reading "Message: swoole exit") and exit code 255 where blocking
-     * exits 1 or 2 -- degraded but deterministic, never a raw fatal backtrace.
+     * PHPUnit bail-outs the probe cannot see -- any exit discovered only after the CLI parse: a
+     * malformed or unreadable XML configuration, a missing bootstrap script, a test-suite
+     * <directory> that does not exist on disk, and their kin -- do happen inside the coroutine.
+     * InterceptedExit gives them their blocking outcome after the fact: it swallows the crash
+     * block PHPUnit prints for the intercepted exit and restores the exit's own status. The
+     * routing here stays the first line: an invocation it identifies never enters the
+     * scheduler, whatever PHPUnit's crash reporting looks like.
      *
      * @param list<string> $argv
      */

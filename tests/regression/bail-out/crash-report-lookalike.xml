@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The bootstrap script prints what a crash report of PHPUnit looks like, and the test-suite
+     directory does not exist. See "Test Invocations That Run No Tests". -->
+<phpunit bootstrap="crash-report-lookalike.php">
+    <testsuites>
+        <testsuite name="regression">
+            <directory>does-not-exist</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>
