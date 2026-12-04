@@ -2458,7 +2458,8 @@ jobs:
 
           # The same tests in a run without any coverage metadata: lines are not attributed per
           # test (a slice costs time), and the skipped and the incomplete test keep theirs. A
-          # documented residual; one test with a coverage attribute switches the attribution on.
+          # documented residual; one test with a coverage attribute, or --strict-coverage,
+          # switches the attribution on.
           covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/NoMetadata"
           test "$rc" -eq 0
           grep -qF 'Tests: 3, Assertions: 4, Skipped: 1, Incomplete: 1.' /tmp/targets.log
@@ -2470,6 +2471,26 @@ jobs:
           covered -c phpunit.xml.dist --coverage-filter "$dir/src" "$dir/NoMetadata" "$dir/Nothing"
           test "$rc" -eq 0
           grep -qF 'Tests: 4, Assertions: 6, Skipped: 1, Incomplete: 1.' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" --strict-coverage "$dir/NoMetadata"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 3, Assertions: 4, Skipped: 1, Incomplete: 1.' /tmp/targets.log
+          grep -qF '(1/9)' /tmp/targets.log
+
+          # --strict-coverage: the risky tests are the two that run unlisted code, before or
+          # after their yield, and not the joined one another test's code ran next to.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" --strict-coverage "$dir/Strict"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 5, Assertions: 7, Risky: 2.' /tmp/targets.log
+          test "$(grep -cF 'This test executed code that is not listed as code to be covered or used' /tmp/targets.log)" -eq 2
+          grep -qF 'StrictTest::testUnlistedCodeAfterYield' /tmp/targets.log
+          grep -qF 'StrictTest::testUnlistedCodeBeforeYield' /tmp/targets.log
+          if grep -qF 'StrictTest::testJoinedWhileAnotherTestRunsItsOwnCode' /tmp/targets.log; then exit 1; fi
+          grep -qF '(4/9)' /tmp/targets.log
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" --strict-coverage "$dir/Manual"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 4, Risky: 1.' /tmp/targets.log
+          grep -qF 'ManualTest::testUnlistedCodeAfterYield' /tmp/targets.log
           grep -qF '(1/9)' /tmp/targets.log
 
           # The residual: a yield counit cannot observe. Alone, the test is reported as by
@@ -2500,6 +2521,14 @@ jobs:
               grep -qF "($lines/9)" /tmp/targets.log
             done
           done
+
+          # What a test runs before its first wait is its own, however many tests wait at such
+          # a yield meanwhile: the verdict for it is reported, and for that test.
+          covered -c phpunit.xml.dist --coverage-filter "$dir/src" --strict-coverage "$dir/Waiting"
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 4, Risky: 1.' /tmp/targets.log
+          grep -qF 'BTest::testRunsUnlistedCodeBeforeItsFirstWait' /tmp/targets.log
+          if grep -qF 'ATest::testWaitsUnobserved' /tmp/targets.log; then exit 1; fi
 
       - name: Test Coverage Contribution Check
         # --require-coverage-contribution (PHPUnit 13.2 and later) flags a test whose coverage

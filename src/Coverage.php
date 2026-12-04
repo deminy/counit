@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Deminy\Counit;
 
 use PHPUnit\Event\Code\TestMethod;
+use PHPUnit\Event\Facade as EventFacade;
 use PHPUnit\Event\TestSuite\TestSuite;
 use PHPUnit\Framework\TestCase as PhpunitTestCase;
 use PHPUnit\Runner\CodeCoverage as CodeCoverageFacade;
@@ -12,6 +13,7 @@ use PHPUnit\TextUI\Configuration\Configuration;
 use SebastianBergmann\CodeCoverage\CodeCoverage;
 use SebastianBergmann\CodeCoverage\Data\RawCodeCoverageData;
 use SebastianBergmann\CodeCoverage\Test\Target\TargetCollection;
+use SebastianBergmann\CodeCoverage\UnintentionallyCoveredCodeException;
 use Swoole\Coroutine;
 
 /**
@@ -33,8 +35,8 @@ use Swoole\Coroutine;
  * drained and the late verdicts are known, each test's lines are appended with its own targets
  * and its final verdict, as PHPUnit's TestRunner does at the end of a blocking test. In detail:
  *
- * - Nothing is sliced unless it can matter: the run checks coverage per test (requireCoverageMetadata)
- *   or a test of the loaded suite declares coverage metadata; that is
+ * - Nothing is sliced unless it can matter: the run checks coverage per test (--strict-coverage,
+ *   requireCoverageMetadata) or a test of the loaded suite declares coverage metadata; that is
  *   decided before the first test runs. A slice
  *   costs about as much as PHPUnit's own stop() for a test (measured with pcov on 15,200
  *   executable lines: 0.6 to 0.75 ms per yielding test, appends included), which a suite
@@ -51,8 +53,8 @@ use Swoole\Coroutine;
  *   barrier in front of a #[Retry] test, a class-level hook that sleeps) counit opens a window
  *   of its own, under the synthetic test id "counit-drain".
  * - With --strict-coverage, php-code-coverage refuses a test's lines when they include code the
- *   test lists neither as covered nor as used. A deferred test's lines are appended without
- *   that check: its verdict is not reported.
+ *   test lists neither as covered nor as used. For a deferred test that happens in
+ *   appendDeferred(), which then reports PHPUnit's risky verdict for it.
  *
  * Residuals, by construction:
  *
@@ -201,7 +203,7 @@ final class Coverage
     public static function initialize(Configuration $configuration): void
     {
         self::$strict      = $configuration->strictCoverage();
-        self::$attributing = $configuration->requireCoverageMetadata();
+        self::$attributing = self::$strict || $configuration->requireCoverageMetadata();
         // PHPUnit 13.4 and later.
         self::$targeting = !(method_exists($configuration, 'disableCoverageTargeting') && $configuration->disableCoverageTargeting()); // @phpstan-ignore function.alreadyNarrowedType
     }
@@ -517,8 +519,6 @@ final class Coverage
 
         try {
             $coverage = self::codeCoverage();
-            // Deferred lines are filtered, not checked.
-            $coverage->disableCheckForUnintentionallyCoveredCode();
 
             foreach ($lines as $testId => $executed) {
                 $test = self::$tests[$testId] ?? null;
@@ -552,6 +552,10 @@ final class Coverage
                         Counit::durationFor($testId) ?? 0.0,
                         self::$sizes[$testId] ?? null
                     );
+                } catch (UnintentionallyCoveredCodeException $e) {
+                    $valueObject = $test->valueObjectForEvents();
+                    EventFacade::emitter()->testConsideredRisky($valueObject, self::STRICT_MESSAGE . PHP_EOL . $e->getMessage());
+                    LateProgress::note($valueObject);
                 } catch (\Throwable) {
                     // The test's targets cannot be read: its lines are reported unfiltered.
                     self::announceUnfilteredCoverage();
@@ -559,6 +563,13 @@ final class Coverage
                     self::merge($unowned['']['lines'], $executed);
                 }
             }
+
+            if ($unowned === []) {
+                return;
+            }
+
+            // Lines without an owner are filtered, not checked.
+            $coverage->disableCheckForUnintentionallyCoveredCode();
 
             try {
                 foreach ($unowned as $segment) {
