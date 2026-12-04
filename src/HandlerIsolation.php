@@ -91,6 +91,14 @@ final class HandlerIsolation
     private static array $sliceStart = [];
 
     /**
+     * Coroutine ID => how many handlers the coroutine had above its slice's base when it began
+     * to wait for the members of a CoroutineGroup; see groupWaitStarting().
+     *
+     * @var array<int, array{error: int, exception: int}>
+     */
+    private static array $aboveBase = [];
+
+    /**
      * Per coroutine ID: whether the coroutine popped below its own contribution during a slice.
      *
      * @var array<int, array{error: bool, exception: bool}>
@@ -488,6 +496,49 @@ final class HandlerIsolation
             ];
             self::$doubtsAtAdoption[$cid] = self::$doubts;
         }
+    }
+
+    /**
+     * A test's coroutine is about to wait for the members of a CoroutineGroup. Its handlers stay
+     * on the shared stacks for the members to use, so the slice does not end -- but the wait is
+     * a yield all the same, and the stacks below the test's handlers change during it: counit's
+     * converting handler and PHPUnit's own come and go with the coroutine PHPUnit runs on (two
+     * handlers deep while PHPUnit waits inside a test, one during the end-of-run drain). The
+     * slice's base depth was then compared with another stack than it was taken from: a test
+     * that waited for a group from another test's join into the drain was reported for
+     * "removed error handlers other than its own". groupWaitEnded() takes the base again,
+     * keeping the number of handlers the coroutine had above it.
+     *
+     * What a member removes from below the test's own handlers during the wait is not seen
+     * any more: no verdict rather than a false one.
+     */
+    public static function groupWaitStarting(): void
+    {
+        $cid = self::cid();
+        if (!self::$enabled || $cid <= 0 || isset(self::$untrusted[$cid]) || !isset(self::$sliceStart[$cid])) {
+            return;
+        }
+
+        self::$aboveBase[$cid] = [
+            'error'     => max(0, count(self::readErrorHandlers()) - self::$sliceStart[$cid]['error']),
+            'exception' => max(0, count(self::readExceptionHandlers()) - self::$sliceStart[$cid]['exception']),
+        ];
+    }
+
+    public static function groupWaitEnded(): void
+    {
+        $cid   = self::cid();
+        $above = self::$aboveBase[$cid] ?? null;
+        unset(self::$aboveBase[$cid]);
+
+        if (!self::$enabled || $above === null || isset(self::$untrusted[$cid]) || !isset(self::$sliceStart[$cid])) {
+            return;
+        }
+
+        self::$sliceStart[$cid] = [
+            'error'     => max(0, count(self::readErrorHandlers()) - $above['error']),
+            'exception' => max(0, count(self::readExceptionHandlers()) - $above['exception']),
+        ];
     }
 
     /**

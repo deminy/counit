@@ -413,6 +413,7 @@ final class Attribution
         // Symmetric with the push in suspended() above, and before the enabled check for the same
         // reason: the two must always come in pairs. See Diagnostics.
         Diagnostics::resumed();
+        HandlerIsolation::groupWaitEnded();
 
         if (!self::$enabled) {
             return;
@@ -559,11 +560,17 @@ final class Attribution
 
     /**
      * The coroutine that runs a CoroutineGroup is about to wait for its members: the counter
-     * half of suspended(). The test's handlers and counit's diagnostics handler are left as they
-     * are: the members run on behalf of the same test.
+     * half of suspended(). The test's handlers are left as they are: the members run on behalf
+     * of the same test. counit's diagnostics handler is needed all the same when the group runs
+     * on the coroutine PHPUnit runs on, for the other tests' coroutines that resume during the
+     * wait; see Diagnostics::awaitingMembers().
      */
     public static function awaitingMembers(): void
     {
+        Diagnostics::awaitingMembers();
+        // The stacks below the waiting test's handlers change during the wait.
+        HandlerIsolation::groupWaitStarting();
+
         if (!self::$enabled) {
             return;
         }
@@ -585,6 +592,10 @@ final class Attribution
     /** The wait for the members of a CoroutineGroup is over: the counter half of resumed(). */
     public static function membersAwaited(): void
     {
+        // A no-op unless awaitingMembers() put counit's diagnostics handler on the stack.
+        Diagnostics::resumed();
+        HandlerIsolation::groupWaitEnded();
+
         if (!self::$enabled) {
             return;
         }

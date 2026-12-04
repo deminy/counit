@@ -345,6 +345,37 @@ final class Diagnostics
         HandlerIsolation::runnerSuspended();
     }
 
+    /**
+     * A CoroutineGroup is about to wait for its members. On the coroutine PHPUnit runs on (a
+     * manual-approach test that runs the group in the test method itself) that is a yield of the
+     * runner like any other: the coroutines of OTHER tests resume during it. Left alone, their
+     * diagnostics went to the handler PHPUnit enabled for the test that runs the group -- the
+     * progress marker of that test took them (a `W` for a test that triggered nothing, a `.`
+     * for the one that did), a #[WithoutErrorHandler] test's diagnostics were converted, and
+     * with the group's own test marked #[WithoutErrorHandler] there was no handler at all and
+     * the other tests' diagnostics were lost. The members' own diagnostics are handed to the
+     * same PHPUnit handler as before, through counit's.
+     *
+     * Not when the test that runs the group has a handler of its own on top of the stack: the
+     * members run on its behalf and their errors are that handler's, as in blocking mode, and
+     * counit's handler on top would take them away. The other tests' diagnostics then go to
+     * that handler too, as before. The same holds for a handler registered before PHPUnit's on
+     * a release that backs out for it (see the class docblock).
+     */
+    public static function awaitingMembers(): void
+    {
+        if (!self::$enabled || self::$pushedBy !== null || self::cid() <= 0 || self::cid() !== self::$runner) {
+            return;
+        }
+
+        $top = set_error_handler(static fn (): bool => false);
+        restore_error_handler();
+
+        if ($top === null || $top instanceof ErrorHandler) {
+            self::suspended();
+        }
+    }
+
     /** The coroutine PHPUnit runs on has been resumed: hand the stack back untouched. */
     public static function resumed(): void
     {

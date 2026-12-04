@@ -1251,6 +1251,14 @@ jobs:
           grep -qF 'HandlerSetUpManualTest::testJoinedBodyLeaks' /tmp/handler.log
           test "$(grep -cF 'did not remove its own' /tmp/handler.log)" -eq 2
           if grep -qF 'other than its own' /tmp/handler.log; then exit 1; fi
+          # A test that waits for a CoroutineGroup while the stack below it changes (it resumes
+          # during another test's join, the group ends during the end-of-run drain) was reported
+          # for "removed error handlers other than its own" (`Tests: 2, Assertions: 2, Risky: 1.`).
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/HandlerGroupWaitManualTest.php > /tmp/handler.log 2>&1 || rc=$?
+          cat /tmp/handler.log
+          test "$rc" -eq 0
+          grep -qF 'OK (2 tests, 2 assertions)' /tmp/handler.log
 
       - name: Test Mock Expectation Verification
         # PHPUnit verifies every registered mock from runBare(), right after runTest() returns --
@@ -1450,6 +1458,25 @@ jobs:
           grep -qF 'Tests: 2, Assertions: 2, Warnings: 1, Deprecations: 1.' /tmp/diag.log
           if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then joinedMarkers='D.W'; else joinedMarkers='DW'; fi
           test "$(grep -aF '2 / 2 (100%)' /tmp/diag.log | sed -e 's|2 / 2 (100%)||' -e 's/ //g')" = "$joinedMarkers"
+          # A manual-approach test that runs a CoroutineGroup in the test method waits for it on
+          # the coroutine PHPUnit runs on, and other tests' coroutines resume meanwhile. counit's
+          # handler was not registered for that wait: what they triggered went to the handler
+          # PHPUnit had enabled for the test that runs the group, whose marker took it (the two
+          # late markers below were missing: `D..NW.`).
+          ./counit -c phpunit.xml.dist tests/regression/CallStackManualTest.php > /tmp/diag.log 2> /tmp/diag.err || true
+          if grep -qF 'counit notice:' /tmp/diag.err; then exit 1; fi
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then groupMarkers='D..NW.DW'; else groupMarkers='DDWNW.'; fi
+          test "$(grep -aF '6 / 6 (100%)' /tmp/diag.log | sed -e 's|6 / 6 (100%)||' -e 's/ //g')" = "$groupMarkers"
+          # The same wait took more than a marker: a #[WithoutErrorHandler] test's deprecation
+          # was converted and counted there, and during the group of a #[WithoutErrorHandler]
+          # test another test's warning was lost (together: `Warnings: 1, Deprecations: 1`).
+          # PHP prints that deprecation raw in both modes, as #[WithoutErrorHandler] asks for.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/CoroutineGroupOnRunnerDiagnosticsManualTest.php > /tmp/diag.log 2> /tmp/diag.err || rc=$?
+          cat /tmp/diag.log /tmp/diag.err
+          test "$rc" -eq 0
+          if grep -qF 'counit notice:' /tmp/diag.err; then exit 1; fi
+          grep -qF 'Tests: 5, Assertions: 5, Warnings: 2.' /tmp/diag.log
           ./counit -c phpunit.xml.dist --display-deprecations --display-warnings --display-notices tests/regression/PostYieldDiagnosticsTest.php > /tmp/diag-list.log 2> /dev/null
           grep -qF 'late user deprecation' /tmp/diag-list.log
           grep -qF 'late user warning' /tmp/diag-list.log
