@@ -1303,7 +1303,7 @@ jobs:
         # lowers a count without failing the run -- so the exact blocking-mode summaries are
         # asserted, identical with and without Swoole, plus the absence of raw diagnostic text.
         run: |
-          for target in PostYieldDiagnosticsTest PostYieldDiagnosticsManualTest PostYieldDiagnosticsAttributionTest CallStackTest CallStackManualTest; do
+          for target in PostYieldDiagnosticsTest PostYieldDiagnosticsManualTest PostYieldDiagnosticsAttributionTest CallStackTest CallStackManualTest RawCoroutineSleepTest RawCoroutineSleepManualTest; do
             rc=0
             ./counit -c phpunit.xml.dist "tests/regression/${target}.php" > /tmp/diag.log 2> /tmp/diag.err || rc=$?
             cat /tmp/diag.log /tmp/diag.err
@@ -1319,6 +1319,11 @@ jobs:
               PostYieldDiagnosticsAttributionTest) grep -qF 'Tests: 2, Assertions: 2, Deprecations: 1.' /tmp/diag.log ;;
               CallStackTest)                       grep -qF 'Tests: 5, Assertions: 11, Warnings: 1, Deprecations: 3, Notices: 1.' /tmp/diag.log ;;
               CallStackManualTest)                 grep -qF 'Tests: 6, Assertions: 8, Warnings: 1, Deprecations: 2, Notices: 1.' /tmp/diag.log ;;
+              # A coroutine the test started itself (go()) that sleeps through Counit::sleep()
+              # is not the coroutine PHPUnit runs on: taken for it, it put counit's handler into
+              # the running test's window (a false "did not remove its own error handlers"
+              # risky) and took it away during the end-of-run drain (the deprecation was lost).
+              RawCoroutineSleepTest|RawCoroutineSleepManualTest) grep -qF 'Tests: 2, Assertions: 2, Deprecations: 1.' /tmp/diag.log ;;
             esac
           done
           # PHPUnit looks for the test on the call stack, and a coroutine has one of its own: a

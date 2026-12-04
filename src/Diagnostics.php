@@ -171,12 +171,19 @@ final class Diagnostics
     /** The coroutine that pushed counit's handler, while it is on the shared stack. */
     private static ?int $pushedBy = null;
 
+    /**
+     * The coroutine PHPUnit runs on: the one the extension is bootstrapped on. Only its yields
+     * put counit's handler on the stack; see suspended().
+     */
+    private static int $runner = -1;
+
     /** The registered handler; see handler(). */
     private static ?\Closure $handler = null;
 
     public static function initialize(): void
     {
         self::$enabled = true;
+        self::$runner  = self::cid();
     }
 
     /**
@@ -320,10 +327,13 @@ final class Diagnostics
         }
 
         $cid = self::cid();
-        if ($cid <= 0 || isset(self::$mode[$cid])) {
-            // A test coroutine yielding inside the main coroutine's own suspension: counit's
-            // handler is already on the stack, and it must stay there until the main coroutine
-            // resumes.
+        if ($cid <= 0 || $cid !== self::$runner) {
+            // Another coroutine yielding. A test coroutine does so inside the main coroutine's
+            // own suspension: counit's handler is already on the stack, and it must stay there
+            // until the main coroutine resumes. A coroutine a test started itself (go()) may
+            // do so while the main coroutine runs, where a push would put counit's handler into
+            // the running test's window (PHPUnit reports it as a handler the test left behind)
+            // and the matching pop would take it away in the middle of a later suspension.
             return;
         }
 
