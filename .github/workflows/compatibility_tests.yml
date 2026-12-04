@@ -657,6 +657,22 @@ jobs:
           grep -qF 'Tests: 1, Assertions: 0, Failures: 1.' /tmp/mock-auto.log
           grep -qF 'was not expected to be called' /tmp/mock-auto.log
           if grep -qF 'already been reported as passed' /tmp/mock-auto.err; then exit 1; fi
+          # Fail-soft: a mock registry counit cannot read is announced once, not silently ignored.
+          php -r 'require "vendor/autoload.php";
+            $set = function (string $name, $value): void {
+              $property = new ReflectionProperty(Deminy\Counit\MockExpectations::class, $name);
+              if (PHP_VERSION_ID < 80100) { $property->setAccessible(true); }
+              $property->setValue(null, $value);
+            };
+            $set("available", true);
+            $set("property", new ReflectionProperty(Exception::class, "message"));
+            $test = new class("test") extends PHPUnit\Framework\TestCase {};
+            $first = Deminy\Counit\MockExpectations::isVerifiableFor($test);
+            // The late verification falls back as well: the unreadable registry is no verdict.
+            Deminy\Counit\MockExpectations::verifyLate($test);
+            exit($first || Deminy\Counit\MockExpectations::isVerifiableFor($test) ? 1 : 0);' 2> /tmp/mock-notice.err
+          cat /tmp/mock-notice.err
+          test "$(grep -cF "counit notice: could not inspect PHPUnit's mock-object registry" /tmp/mock-notice.err)" -eq 1
 
       - name: Test Late-Registered Expectations
         # A manual-approach test's runBare() is PHPUnit's own: it verifies the test when the test

@@ -48,11 +48,6 @@ final class MockExpectations
     private static $available;
 
     /**
-     * @var bool
-     */
-    private static $noticeIssued = false;
-
-    /**
      * @var \ReflectionProperty|null
      */
     private static $property;
@@ -78,6 +73,8 @@ final class MockExpectations
             self::$property->setValue($test, []);
         } catch (\Throwable $t) {
             // Fail-soft: a registry that cannot be read or emptied is not the test's verdict.
+            self::announceUnreadableRegistry();
+
             return;
         }
 
@@ -97,14 +94,11 @@ final class MockExpectations
         if (self::$available === null) {
             self::$available = self::resolve();
 
-            // Announced loudly (once, to STDERR -- excluded from the coroutine hooks) rather than
-            // degrading silently: without the probe, a mock expectation satisfied only after the
-            // callable's first yield falls back to a premature failure, and a violation after
-            // that point is not reported at all. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to mute,
-            // like the other counit notices.
-            if (!self::$available && !self::$noticeIssued && getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') === false) {
-                self::$noticeIssued = true;
-                fwrite(STDERR, 'counit notice: could not inspect PHPUnit\'s mock-object registry; a manual-approach mock expectation satisfied or violated after the test\'s first yield degrades to PHPUnit\'s premature verification.' . PHP_EOL);
+            // Announced once on STDERR rather than degrading silently: without the probe, a
+            // mock expectation satisfied only after the callable's first yield falls back to a
+            // premature failure, and a violation after that point is not reported at all.
+            if (!self::$available) {
+                self::announceUnreadableRegistry();
             }
         }
 
@@ -128,10 +122,17 @@ final class MockExpectations
                 }
             }
         } catch (\Throwable $t) {
+            self::announceUnreadableRegistry();
+
             return false;
         }
 
         return false;
+    }
+
+    private static function announceUnreadableRegistry(): void
+    {
+        Helper::notice('mock-expectations', 'could not inspect PHPUnit\'s mock-object registry (PHPUnit\'s internals have changed); a manual-approach mock expectation satisfied or violated after the test\'s first yield degrades to PHPUnit\'s premature verification.');
     }
 
     private static function resolve(): bool
