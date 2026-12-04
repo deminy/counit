@@ -23,7 +23,7 @@ blocking) is the central design constraint of the codebase: every change must be
 | Release series | 1.x (install as `^1.1`) | 0.3.x (install as `^0.3`) |
 | PHPUnit | `~12.5.24 \|\| ~13.0` | `~8.0 \|\| ~9.0` |
 | PHP | >= 8.3 (PHPUnit 12.5), >= 8.4.1 (PHPUnit 13) | >= 7.2 |
-| Swoole (optional) | 6.1+ (tested: 6.1, 6.2, 6.3); 5.1 with PHPUnit 12.5 on PHP 8.3 only (optionally supported) | 6.1+ (tested: 6.1, 6.2, 6.3); 5.1 and, on PHP 7, 4.8 (both optionally supported) |
+| Swoole (optional) | 5.1+ with PHPUnit 12.5, 6.0+ with PHPUnit 13 (Swoole 4.8 and 5.0 do not support PHP 8.3, nor 5.1 PHP 8.4); fully supported: 6.1+ (tested: 6.1, 6.2, 6.3); optionally supported: 5.1 (tested, on PHP 8.3) and 6.0 (tested) | 4.8+; fully supported: 6.1+ (tested: 6.1, 6.2, 6.3); optionally supported: 4.8 (on PHP 7), 5.0, 5.1 and 6.0 (all tested) |
 | Test metadata | attributes (`#[DataProvider]`, ...) | annotations (`@dataProvider`, ...) |
 | Registering `CounitExtension` | `<bootstrap class="..."/>` in `<extensions>` | `<extension class="..."/>` in `<extensions>` |
 
@@ -36,7 +36,7 @@ blocking) is the central design constraint of the codebase: every change must be
   file that names the version (the CI workflows section, the local development defaults, the static-analysis and
   coding-style images), the workflows' matrices, `composer.json`'s constraints, and
   `.claude/skills/compatibility-review/SKILL.md` where it names a version or carries a rule about one (such as the
-  "Swoole 4.8 and 5.1 are optional" rule, which goes away once both are dropped). Dropping one is a new major or minor
+  "Swoole series older than 6.1 are optional" rule, which goes away once all of them are dropped). Dropping one is a new major or minor
   release, never a patch release.
 - Tags carry no `v` prefix. `CHANGELOG.md` exists only on `master` and covers both series; when a change is ported,
   the 0.3.x entry is written alongside the 1.x one and may defer to it.
@@ -373,8 +373,9 @@ Docblocks must not contain the literal `*/` — e.g. writing `--stop-on-*/--repe
   ~8.0 and ~9.0 on PHP 8.3, 8.4 and 8.5 (the newest). PHP 7.2 lacks functions such as `hrtime()`, and PHP 8.5
   deprecates `ReflectionProperty::setAccessible()` (call it only under `PHP_VERSION_ID < 80100`), so syntax checks
   alone miss both.
-- Both test workflows cover every supported Swoole release series, not just the newest: 6.3, 6.2, 6.1 and 5.1, plus
-  4.8 on `0.x` (the only series for PHP 7). A new series can change coroutine behavior counit relies on -- Swoole 6.3
+- Both test workflows cover every supported Swoole release series, not just the newest: 6.3, 6.2, 6.1, 6.0 and
+  5.1, plus 5.0 and 4.8 (the only series for PHP 7) on `0.x`. On `master` the abort-dependent legs of the signals
+  step are left out on a Swoole older than 6.1. A new series can change coroutine behavior counit relies on -- Swoole 6.3
   gave every coroutine its own `error_reporting()` level, so counit hands the creator's level to each coroutine it
   starts -- and "the newest stable release" alone stops testing the older series the day a new one ships. Swoole 5.1
   does not support PHP 8.4, so `master` pairs it with PHPUnit 12.5 only; the PHPUnit 8.0.x/9.0.x floor releases do not
@@ -382,17 +383,21 @@ Docblocks must not contain the literal `*/` — e.g. writing `--stop-on-*/--repe
   of a series up on PECL (setup-php installs exact releases only); both workflows check that the loaded Swoole
   version is of the series the job names. When a new Swoole series is released, add it to both workflows on both
   branches. `README.md` on both branches lists the supported Swoole series per counit/PHPUnit line in the "Swoole
-  (optional)" column of its version table (the table is the same on both branches). The column says `6.1+` and
-  does not name each 6.x series: a new series is expected to work, and the sentence in "Use counit in Your Project"
-  names the series that are tested. When a series is added, update that sentence and the "tested" list in the table
-  under "Branches and versions" above; when one is dropped, or a new one turns out not to work, also the column.
-  Do all of it on both branches.
-- Supporting Swoole 4.8 (on `0.x`) and Swoole 5.1 is optional. A fix or update that works on Swoole 6.1 and newer
-  need not be held back because it cannot be made to work on one of them: when 4.8 or 5.1 becomes a blocking issue,
-  skip the fix or update for that series only (it keeps the old behavior there), and tell the maintainers, who can
-  then drop the series in a new major or minor release. Dropping one is not the goal, so try to make the change
-  work there first. Swoole 4.8 is the only series for PHP 7 and for the PHPUnit 8.0.x/9.0.x floor releases, so a
-  change skipped for 4.8 has no Swoole run on those.
+  (optional)" column of its version table (the table is the same on both branches). The column gives
+  each line's oldest series -- the oldest one that supports the line's PHP floor: `6.0+` for PHPUnit 13 (PHP 8.4),
+  `5.1+` for PHPUnit 12.5 (PHP 8.3) and `4.8+` for `0.x` (Swoole 4.8 runs on PHP 7.2 to 8.2, 5.0 on 8.0 to 8.2,
+  5.1 on 8.0 to 8.3, 6.0 and 6.1 on 8.1 to 8.4, 6.2 and 6.3 on 8.2 to 8.5). The paragraph under the table says
+  which series are optionally supported, and the sentence in "Use counit in Your Project" names the series that
+  are tested. A newer series is expected to work. When a series is added, update that paragraph, that sentence and
+  the "tested" list in the table under "Branches and versions" above; when one is dropped, or a new one turns out
+  not to work, also the column. Do all of it on both branches.
+- Supporting a Swoole series older than 6.1 is optional: 5.1 and 6.0 on `master`, and 4.8 and 5.0 as well on `0.x`. A fix or update
+  that works on Swoole 6.1 and newer need not be held back because it cannot be made to work on one of them: when
+  an older series becomes a blocking issue, skip the fix or update for that series only (it keeps the old behavior
+  there), and tell the maintainers, who can then drop the series in a new major or minor release. Dropping one is
+  not the goal, so try to make the change work there first. Some features already need Swoole 6.1 (see `Signals`).
+  Swoole 4.8 is the only series for PHP 7 and for the PHPUnit 8.0.x/9.0.x floor releases, so a change skipped for
+  4.8 has no Swoole run on those.
 - `static_analysis.yml` — PHPStan, on PHP 8.4 (`master`) or 8.1 (`0.x`).
 - `coding_style_checks.yml` — php-cs-fixer, as above.
 - `syntax_checks.yml` — `phplint` on PHP 8.3–8.5 (`master`) or 7.2–8.3 (`0.x`).

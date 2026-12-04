@@ -97,9 +97,13 @@ Please pick the _counit_ version matching the version of _PHPUnit_ used in your 
 
 | counit | PHPUnit | PHP | Swoole (optional) |
 |--------|--------------------|-----------|--------------------------|
-| ^1.1   | ~13.0              | >= 8.4.1  | 6.1+                     |
-| ^1.1   | ~12.5.24           | >= 8.3    | 5.1 (PHP 8.3 only), 6.1+ |
-| ^0.3   | ~8.0, ~9.0         | >= 7.2    | 4.8 (PHP 7), 5.1, 6.1+   |
+| ^1.1   | ~13.0              | >= 8.4.1  | 6.0+                     |
+| ^1.1   | ~12.5.24           | >= 8.3    | 5.1+                     |
+| ^0.3   | ~8.0, ~9.0         | >= 7.2    | 4.8+                     |
+
+The oldest Swoole series of each line is the oldest one that supports the line's PHP versions. The series older
+than 6.1 (4.8, 5.0, 5.1 and 6.0) are optionally supported: they work, but a fix or an improvement that cannot be made
+to work on one of them may be released for Swoole 6.1 and newer only.
 
 Without the Swoole extension _counit_ works exactly like _PHPUnit_ (in blocking mode).
 
@@ -112,7 +116,7 @@ and is back-ported here where it applies.
   * **The automatic approach (default choice — start here)**: Use class [_Deminy\Counit\TestCase_](https://github.com/deminy/counit/blob/0.x/src/TestCase.php) instead of _PHPUnit\Framework\TestCase_ as the base class; every test method is then wrapped in a coroutine automatically.
   * **The manual approach**: only needed when a test class can't extend _Deminy\Counit\TestCase_ — most commonly because it already extends something else (a framework's own base class, or your project's shared internal one) and PHP only allows one parent. Wrap the specific test method's body in [_Deminy\Counit\Counit::create()_](https://github.com/deminy/counit/blob/0.x/src/Counit.php), and use [_Deminy\Counit\Counit::sleep()_](https://github.com/deminy/counit/blob/0.x/src/Counit.php) instead of the PHP function _sleep()_ — no change to the class's `extends` clause required.
 * Use the binary executable _./vendor/bin/counit_ instead of _./vendor/bin/phpunit_ when running unit tests.
-* Have the Swoole extension installed. If not installed, _counit_ will work exactly same as _PHPUnit_ (in blocking mode). Swoole 4.8 (the series for PHP 7), 5.1, 6.1, 6.2 and 6.3 are supported and tested.
+* Have the Swoole extension installed. If not installed, _counit_ will work exactly same as _PHPUnit_ (in blocking mode). Swoole 4.8 and newer is supported; 6.1, 6.2 and 6.3 are tested on every change, as are the optionally supported 4.8, 5.0, 5.1 and 6.0.
 * **Register PHPUnit extension [_Deminy\Counit\CounitExtension_](https://github.com/deminy/counit/blob/0.x/src/CounitExtension.php) in your _phpunit.xml_ / _phpunit.xml.dist_.** See [Register the PHPUnit extension](#register-the-phpunit-extension) below; this package's own [phpunit.xml.dist](https://github.com/deminy/counit/blob/0.x/phpunit.xml.dist) registers it too.
 
 <a id="register-the-phpunit-extension"></a>
