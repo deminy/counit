@@ -113,7 +113,8 @@ final class LateSkips
         $restoreJunitLogger = JunitXmlCorrector::shieldLogger();
 
         try {
-            foreach (self::$pending as $deferred) {
+            // In the order the tests were started in, as a blocking run lists them.
+            foreach (Counit::inStartOrder(self::$pending) as $deferred) {
                 $throwable = $deferred['throwable'];
 
                 try {
@@ -126,6 +127,8 @@ final class LateSkips
 
                         EventFacade::emitter()->testSkipped($deferred['test'], $message === '' ? 'Skipped after the test had already been reported' : $message);
                     }
+
+                    LateProgress::note($deferred['test']);
                 } catch (\Throwable) {
                     // A logger rejected the replay (a stateful writer whose run scope has closed,
                     // reached through a shape the shield above does not know): leave the entry to

@@ -223,7 +223,7 @@ final class UselessTests
                         $count,
                         $count > 1 ? 's' : ''
                     ));
-                    LateProgress::flush();
+                    LateProgress::note($test);
                 }
 
                 continue;
@@ -234,7 +234,7 @@ final class UselessTests
             }
 
             EventFacade::emitter()->testConsideredRisky($test, self::MESSAGE);
-            LateProgress::flush();
+            LateProgress::note($test);
             self::$lateVerdicts[] = $testId;
         }
     }

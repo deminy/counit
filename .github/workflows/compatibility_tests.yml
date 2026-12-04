@@ -1521,6 +1521,15 @@ jobs:
             else
               grep -qF 'Tests: 3, Assertions: 3, Failures: 1.' /tmp/sig.log
             fi
+            # A failure reported after an interrupted run: its progress marker must not be
+            # taken for the last test's (the run ended one test short), which used to end the
+            # run with a PHP fatal error instead of the summary; see LateProgress.
+            interrupted ./counit -c phpunit.xml.dist tests/regression/InterruptLateVerdictTest.php
+            test "$rc" -eq "$interruptedCode"
+            test "$elapsed" -lt 12
+            if grep -qF 'Fatal error' /tmp/sig.log /tmp/sig.err; then exit 1; fi
+            grep -qF 'Test execution was interrupted by a signal.' /tmp/sig.log
+            grep -qF 'Tests: 2, Assertions: 2, Failures: 1.' /tmp/sig.log
           fi
 
       - name: Test Command-Line Issues Are Reported Once
@@ -1566,19 +1575,35 @@ jobs:
                                      grep -qF 'deliberate tearDown() error' /tmp/late-fail.log ;;
             esac
           done
-          # Every late verdict gets its progress marker, as in blocking mode (there interleaved,
-          # here trailing the progress line): PHPUnit's progress printer prints a replayed error
-          # at once but only notes a replayed failure or risky verdict, so their `F` and `R` used
-          # to be missing; see LateProgress. Counted, not matched: the order is by completion.
+          # Every test with a late verdict gets its progress marker, as in blocking mode (there
+          # interleaved, here trailing the progress line), one per test and in the order the
+          # tests were started in: with the dots and the counter taken out, the progress line is
+          # the same with and without Swoole. See LateProgress.
+          markers() { grep -aF "$1" "$2" | sed -e "s|$1||" -e 's/[. ]//g'; }
           ./counit -c phpunit.xml.dist tests/regression/LateFailureTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || true
           if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
-          grep -aF '5 / 5 (100%)' /tmp/late-fail.log > /tmp/late-fail.progress
-          test "$(tr -cd 'F' < /tmp/late-fail.progress | wc -c)" -eq 2
-          test "$(tr -cd 'E' < /tmp/late-fail.progress | wc -c)" -eq 1
+          test "$(markers '5 / 5 (100%)' /tmp/late-fail.log)" = 'FEF'
           ./counit -c phpunit.xml.dist tests/regression/UselessTestTest.php > /tmp/late-fail.log 2> /tmp/late-fail.err || true
           if grep -qF 'counit notice:' /tmp/late-fail.err; then exit 1; fi
-          grep -aF '3 / 3 (100%)' /tmp/late-fail.log > /tmp/late-fail.progress
-          test "$(tr -cd 'R' < /tmp/late-fail.progress | wc -c)" -eq 2
+          test "$(markers '3 / 3 (100%)' /tmp/late-fail.log)" = 'RR'
+          # Each test of this fixture outlasts the next one, and one gets two verdicts: the
+          # markers and the order of the listings are still those of blocking mode.
+          rc=0
+          ./counit -c phpunit.xml.dist --display-skipped --display-incomplete tests/regression/LateVerdictOrderTest.php > /tmp/late-order.log 2> /tmp/late-order.err || rc=$?
+          cat /tmp/late-order.log /tmp/late-order.err
+          test "$rc" -eq 2
+          if grep -qF 'counit notice:' /tmp/late-order.err; then exit 1; fi
+          grep -qF 'Tests: 8, Assertions: 4, Errors: 2, Failures: 3, Skipped: 1, Incomplete: 1, Risky: 1.' /tmp/late-order.log
+          test "$(markers '8 / 8 (100%)' /tmp/late-order.log)" = 'SIFFEEF'
+          test "$(grep -aoE '^[0-9]\) .*::test[A-Za-z]+' /tmp/late-order.log | sed 's/.*:://' | tr '\n' ' ')" = 'testErrorsLast testErrorsFirst testFailsLast testFailsFirst testFailsAndLeaksHandler testFailsAndLeaksHandler testIncompleteFirst testSkipsLast '
+          # The markers after the progress line are not counted as tests ("126 / 90 (140%)").
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/LateVerdictManyTest.php > /tmp/late-many.log 2> /tmp/late-many.err || rc=$?
+          test "$rc" -eq 1
+          if grep -qF 'counit notice:' /tmp/late-many.err; then exit 1; fi
+          grep -qF 'Tests: 90, Assertions: 60, Failures: 60, Skipped: 30.' /tmp/late-many.log
+          test "$(grep -acE '/ 90 \([ 0-9]+%\)' /tmp/late-many.log)" -eq 2
+          test "$(grep -aE '/ 90 \([ 0-9]+%\)' /tmp/late-many.log | tr -cd 'SF' | wc -c)" -eq 90
           # Other progress outputs print a replayed verdict on their own, or not at all: nothing
           # is added to them, and nothing is announced.
           # (--compact exists only in newer PHPUnit releases and has a summary line of its own.)

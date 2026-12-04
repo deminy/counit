@@ -47,7 +47,9 @@ use PHPUnit\Framework\AssertionFailedError;
  * change is documented in docs/compatibility.md: the status the test object reports ("passed"
  * -- the JUnit report and the result cache are corrected by JunitXmlCorrector and
  * HistoryCorrector), `--stop-on-failure`/`--stop-on-error` reactivity, and the position of the
- * F/E progress markers (appended after the progress line; see LateProgress).
+ * F/E progress markers (appended after the progress line; see LateProgress). The verdicts are
+ * emitted in the order their tests were started in, so the listings are ordered as in blocking
+ * mode and do not depend on which coroutine happened to finish first.
  *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
@@ -131,16 +133,17 @@ final class LateFailures
         $restoreJunitLogger = JunitXmlCorrector::shieldLogger();
 
         try {
-            foreach (self::$pending as $key => $deferred) {
+            foreach (Counit::inStartOrder(self::$pending) as $key => $deferred) {
                 $throwable = $deferred['throwable'];
 
                 try {
                     if ($deferred['failure']) {
                         EventFacade::emitter()->testFailed($deferred['test'], ThrowableBuilder::from($throwable), ComparisonFailureBuilder::from($throwable));
-                        LateProgress::flush();
                     } else {
                         EventFacade::emitter()->testErrored($deferred['test'], ThrowableBuilder::from($throwable));
                     }
+
+                    LateProgress::note($deferred['test']);
                 } catch (\Throwable) {
                     // A logger rejected the replay: leave the entry to the script's block --
                     // degraded, never a crashed run (nor a silently dropped failure).

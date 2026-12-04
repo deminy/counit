@@ -719,6 +719,23 @@ class Counit
     }
 
     /**
+     * Sorts verdicts that are reported after the end of the run into the order their tests were
+     * started in -- the order a blocking run reports them in. They were recorded when each
+     * coroutine finished, which depends on how long the tests wait, and on the timer for tests
+     * that wake up together. A test without a start stamp keeps its place after the others.
+     *
+     * @template T of array{test: \PHPUnit\Event\Code\Test, ...}
+     * @param array<array-key, T> $verdicts
+     * @return array<array-key, T>
+     */
+    public static function inStartOrder(array $verdicts): array
+    {
+        uasort($verdicts, static fn (array $a, array $b): int => (self::$testStartTimes[$a['test']->id()] ?? PHP_INT_MAX) <=> (self::$testStartTimes[$b['test']->id()] ?? PHP_INT_MAX));
+
+        return $verdicts;
+    }
+
+    /**
      * Stamps the start of a test's wall-clock window. Called from CounitExtension's
      * Test\PreparationStarted subscriber -- before setUp(), the same point PHPUnit's own
      * per-test telemetry effectively starts from.

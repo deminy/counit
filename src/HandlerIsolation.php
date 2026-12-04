@@ -644,8 +644,7 @@ final class HandlerIsolation
                 EventFacade::emitter()->testConsideredRisky($test, $message);
             }
 
-            // One marker per test, however many verdicts it got; see LateProgress.
-            LateProgress::flush();
+            LateProgress::note($test);
         }
 
         self::$verdicts = [];
