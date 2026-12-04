@@ -60,9 +60,13 @@ final class MockExpectations
      * does, and empties the registry afterwards, as runBare() does, so a test with several
      * coroutines verifies each mock once. Called by LateExpectations::verify().
      *
+     * $exclude lists the mocks PHPUnit must not verify (see registeredFor()): they are dropped
+     * from the registry with the others, unverified and uncounted.
+     *
+     * @param array<int, object> $exclude
      * @throws \Throwable the failed expectation
      */
-    public static function verifyLate(BaseTestCase $test): void
+    public static function verifyLate(BaseTestCase $test, array $exclude = []): void
     {
         if (!self::isVerifiableFor($test) || self::$property === null) {
             return;
@@ -79,7 +83,7 @@ final class MockExpectations
         }
 
         foreach (is_array($registered) ? $registered : [] as $mock) {
-            if (!is_object($mock) || !method_exists($mock, '__phpunit_verify')) {
+            if (!is_object($mock) || !method_exists($mock, '__phpunit_verify') || in_array($mock, $exclude, true)) {
                 continue;
             }
             if (method_exists($mock, '__phpunit_hasMatchers') && $mock->__phpunit_hasMatchers()) {
@@ -87,6 +91,32 @@ final class MockExpectations
             }
             $mock->__phpunit_verify();
         }
+    }
+
+    /**
+     * The mock objects the test's registry holds right now. LateExpectations::testEnded() calls
+     * this when PHPUnit has finished a test whose coroutines are still in flight: runBare()
+     * empties the registry before tearDown(), so what it holds at that moment was created in
+     * tearDown() (or an after-test hook) and PHPUnit never verifies it. verifyLate() must not
+     * either.
+     *
+     * @return array<int, object>
+     */
+    public static function registeredFor(BaseTestCase $test): array
+    {
+        if (!self::isVerifiableFor($test) || self::$property === null) {
+            return [];
+        }
+
+        try {
+            $registered = self::$property->getValue($test);
+        } catch (\Throwable $t) {
+            self::announceUnreadableRegistry();
+
+            return [];
+        }
+
+        return array_values(array_filter(is_array($registered) ? $registered : [], 'is_object'));
     }
 
     public static function isVerifiableFor(BaseTestCase $test): bool

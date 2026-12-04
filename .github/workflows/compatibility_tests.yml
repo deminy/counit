@@ -710,6 +710,21 @@ jobs:
           if grep -E '^[.A-Z]+ +[0-9]+ / +[0-9]+ \(100%\)' /tmp/late-expect.log | grep -q '[a-z]'; then exit 1; fi
           if grep -qF 'already been reported as passed' /tmp/late-expect.err; then exit 1; fi
           if grep -qF 'counit notice:' /tmp/late-expect.err; then exit 1; fi
+          # A mock created in tearDown() is never verified by PHPUnit (runBare() empties the
+          # registry before tearDown()), and tearDown() runs at the callable's first yield: the
+          # late verification must not take that mock for one the callable registered. A mock
+          # the callable creates after the yield is still verified.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/MockTearDownManualTest.php > /tmp/late-teardown.log 2> /tmp/late-teardown.err || rc=$?
+          cat /tmp/late-teardown.log /tmp/late-teardown.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 4, Assertions: 5, Failures: 1.' /tmp/late-teardown.log
+          grep -qF 'There was 1 failure:' /tmp/late-teardown.log
+          grep -qE '^1\) Deminy\\Counit\\Tests\\MockTearDownManualTest::testLateMockOfTheBodyIsStillVerified$' /tmp/late-teardown.log
+          grep -qE 'for method name is .*offsetExists' /tmp/late-teardown.log
+          if grep -qE 'for method name is .*count' /tmp/late-teardown.log; then exit 1; fi
+          if grep -qF 'already been reported as passed' /tmp/late-teardown.err; then exit 1; fi
+          if grep -qF 'counit notice:' /tmp/late-teardown.err; then exit 1; fi
 
       - name: Test Post-Yield Diagnostics
         # PHPUnit 8/9 convert deprecations/notices/warnings into exceptions thrown at the call

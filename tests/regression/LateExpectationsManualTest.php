@@ -241,7 +241,9 @@ class LateExpectationsManualTest extends TestCase
         }, 1);
         Counit::create(function () use (&$mock) {
             Counit::sleep(2);
-            $mock->count();
+            if ($mock instanceof \Countable) {
+                $mock->count();
+            }
         });
     }
 

@@ -68,6 +68,10 @@ use PHPUnit\Framework\Warning;
  *  - a warning added after the yield by a test that also added one before it is not reported a
  *    second time: PHPUnit already recorded the test as a warning;
  *  - Prophecy predictions and setOutputCallback() are not covered;
+ *  - a mock the body creates while the test's tearDown() itself waits at a yield (IO in
+ *    tearDown()) is taken for one of tearDown()'s own: it is neither verified nor counted, so
+ *    an unmet expectation on it passes, as it did before this class existed (a violated
+ *    never() still fails, at the call);
  *  - PHPUnit 8.5/9.6 check expectError() against two constraints, so that a PHP \Error is
  *    accepted too; this check uses the one constraint of the older releases: an expectError()
  *    registered late counts one assertion fewer there, and a PHP \Error fails it.
@@ -91,7 +95,7 @@ final class LateExpectations
     /**
      * Per test with coroutines in flight when it ended: what PHPUnit's own verification covered.
      *
-     * @var array<int, array{exception: bool, output: bool, warnings: int}>
+     * @var array<int, array{exception: bool, output: bool, warnings: int, mocks: array<int, object>}>
      */
     private static $ended = [];
 
@@ -137,6 +141,9 @@ final class LateExpectations
             'exception' => ExceptionExpectations::isRegisteredFor($test),
             'output'    => self::hasOutputExpectation($test),
             'warnings'  => is_array($warnings) ? count($warnings) : 0,
+            // runBare() emptied the registry before tearDown(): what it holds now was created
+            // there, and PHPUnit never verifies such a mock.
+            'mocks'     => MockExpectations::registeredFor($test),
         ];
     }
 
@@ -183,7 +190,7 @@ final class LateExpectations
     }
 
     /**
-     * @param array{exception: bool, output: bool, warnings: int} $ended
+     * @param array{exception: bool, output: bool, warnings: int, mocks: array<int, object>} $ended
      */
     private static function verify(BaseTestCase $test, int $key, array $ended, ?\Throwable $thrown, ?int $outputHandle, bool $last): ?\Throwable
     {
@@ -207,7 +214,7 @@ final class LateExpectations
         }
 
         try {
-            MockExpectations::verifyLate($test);
+            MockExpectations::verifyLate($test, $ended['mocks']);
         } catch (\Throwable $t) {
             return $t;
         }
