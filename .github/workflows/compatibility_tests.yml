@@ -1510,6 +1510,23 @@ jobs:
             fi
           fi
 
+      - name: Test Command-Line Issues Are Reported Once
+        # counit looks at the command line through PHPUnit's own parser before PHPUnit parses it
+        # (Helper::invocationRunsTests()). Before PHPUnit 13.4.0 that parser reports a repeated,
+        # deprecated or conflicting option through PHPUnit's global event emitter, so each such
+        # warning or deprecation was counted and listed twice under counit ("PHPUnit Warnings: 2").
+        # counit takes the events of its own look out of PHPUnit's queue again. A repeated option
+        # warns on every supported PHPUnit version; the summary is identical with and without
+        # Swoole.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist --no-progress --no-progress tests/regression/JunitCountTest.php > /tmp/cli-issues.log 2> /tmp/cli-issues.err || rc=$?
+          cat /tmp/cli-issues.log /tmp/cli-issues.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 6, Assertions: 10, PHPUnit Warnings: 1.' /tmp/cli-issues.log
+          test "$(grep -cF 'Option --no-progress cannot be used more than once' /tmp/cli-issues.log)" -eq 1
+          if grep -qF 'counit notice:' /tmp/cli-issues.err; then exit 1; fi
+
       - name: Test Late Failure/Error Handling
         # A failure or error that happens only after the test's first yield -- a body
         # assertion/exception, a relocated tearDown()/#[After] throwable, or a Counit::defer()

@@ -125,6 +125,8 @@ class Helper
      */
     public static function invocationRunsTests(array $argv): bool
     {
+        $queuedEvents = self::queuedEventCount();
+
         try {
             // fromParameters() expects the full argv: its parser discards the first element (the
             // program name) itself, exactly as Application::run() hands it over.
@@ -139,6 +141,8 @@ class Helper
             self::announceUnroutableInvocation();
 
             return true;
+        } finally {
+            self::discardEventsQueuedSince($queuedEvents);
         }
 
         try {
@@ -323,7 +327,8 @@ class Helper
      * Application::run() parses the same argv again right after this probe, with PHPUnit's real
      * emitter, so the probe's copy gets a silent emitter: PHPUnit's own DispatchingEmitter around a
      * dispatcher that discards every event. Handing it the real emitter instead would report each
-     * such deprecation/warning twice.
+     * such deprecation/warning twice. Before 13.4.0 the builder cannot be given an emitter: it
+     * reports through PHPUnit's global one; see discardEventsQueuedSince().
      */
     private static function cliArgumentsBuilder(): \PHPUnit\TextUI\CliArguments\Builder
     {
@@ -344,6 +349,88 @@ class Helper
                 $system,
             );
         });
+    }
+
+    /**
+     * The number of events waiting in PHPUnit's deferring dispatcher, which queues every event
+     * until the event system is sealed, shortly before the tests run. Null where nobody needs to
+     * know (PHPUnit 13.4.0+, see discardEventsQueuedSince()) or where it cannot be read.
+     */
+    private static function queuedEventCount(): ?int
+    {
+        if (self::phpunitIncludes(['13.4' => '13.4.0'])) {
+            return null;
+        }
+
+        try {
+            return self::queuedEvents()?->count() ?? 0;
+        } catch (\Throwable) {
+            self::announceUnsilencedProbe();
+
+            return null;
+        }
+    }
+
+    /**
+     * Before PHPUnit 13.4.0 the CLI arguments builder reports a deprecated option, an ignored
+     * option value, a repeated option or two options that exclude each other through PHPUnit's
+     * global event emitter. The routing probe parses the command line before Application::run()
+     * parses it again, so each such deprecation or warning was queued, counted and listed twice
+     * ("PHPUnit Deprecations: 2" where plain PHPUnit reports 1). The probe's copies are taken
+     * out of the queue again: everything queued after the first $kept events.
+     */
+    private static function discardEventsQueuedSince(?int $kept): void
+    {
+        if ($kept === null) {
+            return;
+        }
+
+        try {
+            $events = self::queuedEvents();
+            if ($events === null || $events->count() <= $kept) {
+                return;
+            }
+
+            $remaining = new \PHPUnit\Event\EventCollection();
+            $remaining->add(...array_slice($events->asArray(), 0, $kept));
+
+            (new \ReflectionProperty(\PHPUnit\Event\DeferringDispatcher::class, 'events'))->setValue(self::deferringDispatcher(), $remaining);
+        } catch (\Throwable) {
+            self::announceUnsilencedProbe();
+        }
+    }
+
+    /**
+     * The queue of PHPUnit's deferring dispatcher; null while PHPUnit has not created one.
+     */
+    private static function queuedEvents(): ?\PHPUnit\Event\EventCollection
+    {
+        $dispatcher = self::deferringDispatcher();
+        if ($dispatcher === null) {
+            return null;
+        }
+
+        $events = (new \ReflectionProperty(\PHPUnit\Event\DeferringDispatcher::class, 'events'))->getValue($dispatcher);
+        if (!$events instanceof \PHPUnit\Event\EventCollection) {
+            throw new \UnexpectedValueException('Unable to read the queue of PHPUnit\'s deferring dispatcher.');
+        }
+
+        return $events;
+    }
+
+    private static function deferringDispatcher(): ?\PHPUnit\Event\DeferringDispatcher
+    {
+        $dispatcher = (new \ReflectionProperty(\PHPUnit\Event\Facade::class, 'deferringDispatcher'))->getValue(\PHPUnit\Event\Facade::instance());
+        if ($dispatcher !== null && !$dispatcher instanceof \PHPUnit\Event\DeferringDispatcher) {
+            throw new \UnexpectedValueException('Unable to read PHPUnit\'s deferring dispatcher.');
+        }
+
+        return $dispatcher;
+    }
+
+    private static function announceUnsilencedProbe(): void
+    {
+        self::notice('invocation-routing-events', 'could not discard the events of counit\'s own look at the command line (PHPUnit\'s internals have changed); a deprecation or warning PHPUnit raises while parsing the command line may be counted and listed twice.');
     }
 
     /**
