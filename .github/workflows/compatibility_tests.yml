@@ -1367,6 +1367,45 @@ jobs:
           grep -qE 'Tests: 1, Assertions: 0, Errors: 2(, Deprecations: 1)?\.' /tmp/diag-ue.log
           grep -qF 'E_USER_ERROR was triggered' /tmp/diag-ue.log
 
+      - name: Test The Error Handler Registered Before PHPUnit's
+        # A handler registered before a test is prepared (in setUpBeforeClass() here; a bootstrap
+        # script, an extension and an auto_prepend_file are the same to PHPUnit) is called for
+        # what the test triggers, and how depends on the release: as of PHPUnit 13.2 PHPUnit's
+        # handler forwards each error to it and then records the issue, before that PHPUnit's
+        # handler is not enabled at all and nothing is recorded. After a test's first yield
+        # counit's handler stood in and did neither: the handler was not called (or, as of 13.2,
+        # the handler of whichever class PHPUnit had moved on to was), and on the older releases
+        # warnings were counted that PHPUnit never counts. Every test asserts what its class's
+        # handler saw; the summary is PHPUnit's own for the release, with and without Swoole.
+        # PHPUnit 13.2.0 to 13.2.3 forward without putting the error reporting level back (fixed
+        # in 13.2.4, PHPUnit's issue 6818): the handler observes PHPUnit's masked level there,
+        # also under plain PHPUnit, which is not what the fixtures assert, so they are not run.
+        run: |
+          if php -r 'require "vendor/autoload.php"; $v = PHPUnit\Runner\Version::id(); exit(preg_match("/^13\.2\.[0-3]($|\D)/", $v) === 1 ? 0 : 1);'; then
+            echo 'PHPUnit 13.2.0 to 13.2.3: not run.'
+            exit 0
+          fi
+          if php -r 'require "vendor/autoload.php"; exit(version_compare(PHPUnit\Runner\Version::series(), "13.2", ">=") ? 0 : 1);'; then
+            both='Tests: 9, Assertions: 18, Warnings: 8.'
+            manual='Tests: 3, Assertions: 3, Warnings: 2.'
+          else
+            both='OK (9 tests, 18 assertions)'
+            manual='OK (3 tests, 3 assertions)'
+          fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/PreviousErrorHandlerTest.php tests/regression/PreviousErrorHandlerOtherTest.php > /tmp/previous.log 2>&1 || rc=$?
+          cat /tmp/previous.log
+          test "$rc" -eq 0
+          grep -qF "$both" /tmp/previous.log
+          # Raw PHP diagnostic text means an error reached PHP's own handler instead.
+          if grep -qE '^(PHP )?Warning: ' /tmp/previous.log; then exit 1; fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/PreviousErrorHandlerManualTest.php > /tmp/previous.log 2>&1 || rc=$?
+          cat /tmp/previous.log
+          test "$rc" -eq 0
+          grep -qF "$manual" /tmp/previous.log
+          if grep -qE '^(PHP )?Warning: ' /tmp/previous.log; then exit 1; fi
+
       - name: Test JUnit XML Assertion Counts
         # The JUnit report's per-testcase `assertions` attributes are captured from the
         # Test\Finished events, so under Swoole they used to carry the up-front assertion credit

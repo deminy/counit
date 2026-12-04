@@ -245,6 +245,8 @@ final class CounitExtension implements Extension
                     // The handler stacks as PHPUnit's snapshot, taken right after this event,
                     // records them; see HandlerIsolation::testPreparing().
                     HandlerIsolation::testPreparing();
+                    // And the handler the test's errors go to; see Diagnostics::testPreparing().
+                    Diagnostics::testPreparing($test->id());
                     TestCase::markTestPreparationStarted();
                 }
             });

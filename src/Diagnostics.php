@@ -58,6 +58,29 @@ use const E_USER_ERROR;
  * and the pop then takes PHPUnit's handler off the stack instead -- verified too: counit's own
  * curl/MySQL/Redis sample suites went from clean to twelve risky handler verdicts.
  *
+ * THE HANDLER BELOW PHPUnit's. An error handler registered before a test is prepared -- in a
+ * bootstrap script, an extension, an auto_prepend_file, setUpBeforeClass() -- sits below
+ * PHPUnit's on the stack, and what PHPUnit does with it depends on the release:
+ *
+ *  - as of PHPUnit 13.2.0, ErrorHandler::enable() remembers it and __invoke() forwards every
+ *    error to it before recording the issue, with the error reporting level PHPUnit masked put
+ *    back for the call (forwardToPreviousErrorHandler()). After a test's first yield that state
+ *    is gone (disable() cleared it) or belongs to the test the runner has moved on to, so the
+ *    handler was not called, or another class's was. counit's handler therefore lends PHPUnit's
+ *    object the two values it held for the test whose coroutine raised the error -- read when
+ *    the coroutine starts, while PHPUnit's handler is enabled for exactly that test -- for the
+ *    length of the call, and PHPUnit forwards by itself: order, error reporting level, the
+ *    re-entrance guard and an exception the handler throws all stay PHPUnit's own (13.2.0 to
+ *    13.2.3 do not put the level back for the call, later releases do);
+ *  - before that (12.5, 13.0, 13.1), enable() backs out when any handler is registered, and so
+ *    does it on every release for a #[WithoutErrorHandler] test: the registered handler is
+ *    PHP's active one and receives the test's errors itself, nothing is recorded. counit's
+ *    handler then calls that handler instead of PHPUnit's.
+ *
+ * Which of the two applies is read off the stack, not off the version: testPreparing() looks at
+ * the top of the stack when PHPUnit announces a test (after enable(), before setUp()), and it is
+ * either PHPUnit's handler object, somebody else's handler, or nothing.
+ *
  * A test marked #[WithoutErrorHandler] is never converted, mirroring
  * TestRunner::shouldErrorHandlerBeUsed(); its post-yield diagnostics are handed back to PHP,
  * which also shields it from whichever converting handler happens to be registered for the test
@@ -77,6 +100,12 @@ final class Diagnostics
      * code 255.
      */
     public const int LEVELS = \E_DEPRECATED | \E_USER_DEPRECATED | \E_NOTICE | \E_USER_NOTICE | \E_WARNING | \E_USER_WARNING | \E_USER_ERROR;
+
+    /**
+     * What PHPUnit's handler leaves of the error reporting level while it is enabled
+     * (ErrorHandler::UNHANDLEABLE_LEVELS, private there; unchanged from 12.5 to 13.5).
+     */
+    private const int PHPUNIT_MASKED_LEVELS = \E_ERROR | \E_PARSE | \E_CORE_ERROR | \E_CORE_WARNING | \E_COMPILE_ERROR | \E_COMPILE_WARNING;
 
     private const int OFF = 0;
 
@@ -102,6 +131,43 @@ final class Diagnostics
      */
     private static array $test = [];
 
+    /**
+     * Coroutine ID => what stood below the test's own handlers when its body started; see "THE
+     * HANDLER BELOW PHPUnit's" above. Either 'direct', the handler that was PHP's active one
+     * because PHPUnit's was not enabled for the test and the error reporting level the body
+     * started with, or 'state', the previous handler and the original error reporting level
+     * PHPUnit's handler object held for the test. No entry: not known, the diagnostic is treated
+     * as before this existed.
+     *
+     * @var array<int, array{direct: array{callable, int}}|array{state: array{mixed, mixed}}>
+     */
+    private static array $below = [];
+
+    /**
+     * The ID of the test PHPUnit announced last and the handler on top of the stack at that
+     * moment (null: none); null when that could not be looked at.
+     *
+     * @var array{string, mixed}|null
+     */
+    private static ?array $prepared = null;
+
+    /**
+     * What PHPUnit's handler object held when counit lent it a test's values, while any are
+     * lent; see lendForwardingState().
+     *
+     * @var array{mixed, mixed}|null
+     */
+    private static ?array $runnerState = null;
+
+    /** The number of calls of PHPUnit's handler in progress with lent values. */
+    private static int $lends = 0;
+
+    /** Counts the times the coroutine PHPUnit runs on took the lent values back itself. */
+    private static int $lendGeneration = 0;
+
+    /** Whether the installed PHPUnit forwards errors to the handler registered before its own. */
+    private static ?bool $phpunitForwards = null;
+
     /** The coroutine that pushed counit's handler, while it is on the shared stack. */
     private static ?int $pushedBy = null;
 
@@ -111,6 +177,31 @@ final class Diagnostics
     public static function initialize(): void
     {
         self::$enabled = true;
+    }
+
+    /**
+     * PHPUnit announces a test (Test\PreparationStarted): its own handler is enabled by now, if
+     * it is going to be, and setUp() has not run yet, so the top of the stack tells which
+     * handler the test's errors go to. A set/restore pair is PHP's only way to look at it. While
+     * the coroutine PHPUnit runs on is suspended the top is counit's own handler (the event of
+     * a #[Retry] attempt is delivered late): nothing is learned then.
+     */
+    public static function testPreparing(string $testId): void
+    {
+        if (!self::$enabled) {
+            return;
+        }
+
+        if (self::$pushedBy !== null) {
+            self::$prepared = null;
+
+            return;
+        }
+
+        $top = set_error_handler(static fn (): bool => false);
+        restore_error_handler();
+
+        self::$prepared = [$testId, $top];
     }
 
     /**
@@ -138,6 +229,31 @@ final class Diagnostics
 
         self::$mode[$cid] = self::withoutErrorHandler($caller) ? self::PASS_THROUGH : self::CONVERT;
         self::$test[$cid] = $caller->valueObjectForEvents();
+
+        $parent = Coroutine::getPcid();
+        if (is_int($parent) && isset(self::$mode[$parent])) {
+            // Started by a test's coroutine, possibly after that one's first yield: same test,
+            // same handlers below it, and PHPUnit's state may be another test's by now.
+            if (isset(self::$below[$parent])) {
+                self::$below[$cid] = self::$below[$parent];
+            }
+
+            return;
+        }
+
+        if (self::$prepared === null || self::$prepared[0] !== self::$test[$cid]->id()) {
+            return;
+        }
+
+        $top = self::$prepared[1];
+        if ($top instanceof ErrorHandler) {
+            $state = self::phpunitForwards() ? self::forwardingState() : null;
+            if ($state !== null) {
+                self::$below[$cid] = ['state' => $state];
+            }
+        } elseif (is_callable($top)) {
+            self::$below[$cid] = ['direct' => [$top, error_reporting()]];
+        }
     }
 
     public static function coroutineFinished(): void
@@ -146,7 +262,7 @@ final class Diagnostics
             return;
         }
 
-        unset(self::$mode[self::cid()], self::$test[self::cid()]);
+        unset(self::$mode[self::cid()], self::$test[self::cid()], self::$below[self::cid()]);
     }
 
     /**
@@ -184,6 +300,15 @@ final class Diagnostics
         }
 
         self::$pushedBy = null;
+
+        // PHPUnit goes on: its handler object must hold its own values again, also when a
+        // handler it forwarded to is still waiting on something.
+        if (self::$lends > 0 && self::$runnerState !== null) {
+            self::setForwardingState(self::$runnerState);
+        }
+        self::$runnerState = null;
+        self::$lends       = 0;
+        self::$lendGeneration++;
 
         // First whatever tests have left above counit's handler; see HandlerIsolation.
         HandlerIsolation::runnerResuming();
@@ -233,6 +358,85 @@ final class Diagnostics
         return self::$test[self::cid()] ?? null;
     }
 
+    /**
+     * Hands an error to the handler that was PHP's active one for the running coroutine's test
+     * because PHPUnit's was not enabled for it. Null when there is no such handler, otherwise
+     * what it returned.
+     *
+     * Before Swoole 6.3 the error reporting level is the process's, not the coroutine's, and
+     * PHPUnit masks it down to PHPUNIT_MASKED_LEVELS while its handler is enabled for the test
+     * the runner is on -- another test than this one, which never ran under that mask. A handler
+     * that starts with `if (!(error_reporting() & $errorNumber))`, as most do, would drop the
+     * error, so the level this test's body started with is put back for the call, as PHPUnit
+     * does for the handler it forwards to. A level that is anything else (the @ operator's,
+     * one the test set) is the test's own and stays.
+     */
+    public static function callActiveHandlerOfCurrentCoroutine(int $errorNumber, string $errorString, string $errorFile, int $errorLine): ?bool
+    {
+        $active = self::$below[self::cid()]['direct'] ?? null;
+        if ($active === null) {
+            return null;
+        }
+
+        [$handler, $level] = $active;
+        $current           = error_reporting();
+        if ($current === $level || $current !== ($level & self::PHPUNIT_MASKED_LEVELS)) {
+            return (bool) $handler($errorNumber, $errorString, $errorFile, $errorLine);
+        }
+
+        error_reporting($level);
+
+        try {
+            return (bool) $handler($errorNumber, $errorString, $errorFile, $errorLine);
+        } finally {
+            error_reporting($current);
+        }
+    }
+
+    /**
+     * Gives PHPUnit's handler object the previous handler and the original error reporting
+     * level it held for the running coroutine's test, for one call of that object. What it
+     * holds instead is the runner's, and it gets it back when the last such call returns
+     * (takeBackForwardingState(), from a finally) or when the coroutine PHPUnit runs on resumes
+     * (resumed()), whichever is first: PHPUnit never runs with lent values. The latter matters
+     * for a handler that waits on IO, during which PHPUnit goes on. Returns a token for
+     * takeBackForwardingState(); null when nothing was lent.
+     */
+    public static function lendForwardingState(): ?int
+    {
+        $lent = self::$below[self::cid()]['state'] ?? null;
+        if ($lent === null || self::$pushedBy === null) {
+            return null;
+        }
+
+        if (self::$lends === 0) {
+            self::$runnerState = self::forwardingState();
+            if (self::$runnerState === null) {
+                return null;
+            }
+        }
+
+        if (!self::setForwardingState($lent)) {
+            return null;
+        }
+
+        self::$lends++;
+
+        return self::$lendGeneration;
+    }
+
+    public static function takeBackForwardingState(?int $token): void
+    {
+        if ($token !== self::$lendGeneration || self::$lends === 0) {
+            return;
+        }
+
+        if (--self::$lends === 0 && self::$runnerState !== null) {
+            self::setForwardingState(self::$runnerState);
+            self::$runnerState = null;
+        }
+    }
+
     public static function convertsCurrentCoroutine(): bool
     {
         return (self::$mode[self::cid()] ?? self::OFF) === self::CONVERT;
@@ -252,6 +456,13 @@ final class Diagnostics
     {
         return self::$handler ??= \Closure::bind(
             static function (int $errorNumber, string $errorString, string $errorFile = '', int $errorLine = 0): bool {
+                // PHPUnit's handler was not enabled for this test, and another one was PHP's
+                // active handler: it is this test's still.
+                $handled = Diagnostics::callActiveHandlerOfCurrentCoroutine($errorNumber, $errorString, $errorFile, $errorLine);
+                if ($handled !== null) {
+                    return $handled;
+                }
+
                 if (!Diagnostics::convertsCurrentCoroutine()) {
                     // Not a test coroutine of counit's, or a #[WithoutErrorHandler] test: leave
                     // the diagnostic to PHP, exactly as counit did before this class existed.
@@ -262,6 +473,9 @@ final class Diagnostics
                 // the one PHPUnit happens to be running; see LateProgress.
                 $test     = Diagnostics::testOfCurrentCoroutine();
                 $setAside = LateProgress::setAside($test);
+                // PHPUnit forwards the error to the handler registered before its own, as of
+                // 13.2: the one of this test, not of the test the runner is on.
+                $swap = Diagnostics::lendForwardingState();
 
                 try {
                     ErrorHandler::instance()($errorNumber, $errorString, $errorFile, $errorLine);
@@ -269,6 +483,7 @@ final class Diagnostics
                     // Nothing on the call stack to attribute the issue to; same fallback.
                     return false;
                 } finally {
+                    Diagnostics::takeBackForwardingState($swap);
                     LateProgress::attribute($test, $setAside);
                 }
 
@@ -281,6 +496,62 @@ final class Diagnostics
             null,
             ErrorHandler::class
         );
+    }
+
+    /**
+     * PHPUnit 13.2.0 made ErrorHandler chain the handler registered before its own (issue
+     * #5873); the releases before it, 12.5 included, back out of enable() instead.
+     */
+    private static function phpunitForwards(): bool
+    {
+        return self::$phpunitForwards ??= Helper::phpunitIncludes(['13.2' => '13.2.0']);
+    }
+
+    /**
+     * The previous handler and the original error reporting level PHPUnit's handler object
+     * holds: private properties, set by enable() and cleared by disable(). Null, with a notice,
+     * when they cannot be read.
+     *
+     * @return array{mixed, mixed}|null
+     */
+    private static function forwardingState(): ?array
+    {
+        try {
+            $handler = ErrorHandler::instance();
+
+            return [
+                (new \ReflectionProperty(ErrorHandler::class, 'previousErrorHandler'))->getValue($handler),
+                (new \ReflectionProperty(ErrorHandler::class, 'originalErrorReportingLevel'))->getValue($handler),
+            ];
+        } catch (\Throwable) {
+            self::forwardingUnavailable();
+
+            return null;
+        }
+    }
+
+    /**
+     * @param array{mixed, mixed} $state
+     */
+    private static function setForwardingState(array $state): bool
+    {
+        try {
+            $handler = ErrorHandler::instance();
+
+            (new \ReflectionProperty(ErrorHandler::class, 'previousErrorHandler'))->setValue($handler, $state[0]);
+            (new \ReflectionProperty(ErrorHandler::class, 'originalErrorReportingLevel'))->setValue($handler, $state[1]);
+
+            return true;
+        } catch (\Throwable) {
+            self::forwardingUnavailable();
+
+            return false;
+        }
+    }
+
+    private static function forwardingUnavailable(): void
+    {
+        Helper::notice('previous-error-handler', 'could not reach the error handler PHPUnit forwards errors to (PHPUnit\'s internals have changed); an error handler registered before a test (in a bootstrap script, an extension or setUpBeforeClass()) may not be called for what the test triggers after its first yield.');
     }
 
     private static function withoutErrorHandler(PHPUnitTestCase $test): bool
