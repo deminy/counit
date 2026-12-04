@@ -726,6 +726,40 @@ jobs:
           if grep -qF 'already been reported as passed' /tmp/late-teardown.err; then exit 1; fi
           if grep -qF 'counit notice:' /tmp/late-teardown.err; then exit 1; fi
 
+      - name: Test Late Verdict Order And Error Listings
+        # Verdicts that only become known after a test's first yield are handed to PHPUnit at
+        # the end of the run. They used to arrive in the order the coroutines finished, skips
+        # first, and a late error unwrapped, so that its listing was PHP's raw rendering with
+        # the complete stack trace. They are now replayed in the order the tests started and a
+        # late error is wrapped as TestResult::run() wraps it: progress characters, listing
+        # order and error format are those of a blocking run (the characters trail the progress
+        # line under Swoole), and the JUnit report keeps the original exception classes.
+        run: |
+          for target in LateVerdictOrderTest LateVerdictOrderManualTest; do
+            rc=0
+            ./counit -c phpunit.xml.dist --log-junit /tmp/order-junit.xml "tests/regression/${target}.php" > /tmp/order.log 2> /tmp/order.err || rc=$?
+            cat /tmp/order.log /tmp/order.err
+            test "$rc" -eq 2
+            grep -qF 'Tests: 7, Assertions: 2, Errors: 3, Failures: 2, Skipped: 1, Incomplete: 1.' /tmp/order.log
+            test "$(grep -E '7 / 7 \(100%\)' /tmp/order.log | sed -E 's/[0-9]+ \/ [0-9]+ \(100%\)//' | tr -d ' .')" = 'FSFEEEI'
+            grep -E '^[0-9]+\) ' /tmp/order.log | sed -E 's/.*:://' | tr '\n' ' ' > /tmp/order.list
+            cat /tmp/order.list
+            grep -qF 'testMidErrors testLateErrorClass testLateTypeError testSlowFails testFastFails testIncompleteLate testFastSkips ' /tmp/order.list
+            grep -qxF 'RuntimeException: mid' /tmp/order.log
+            grep -qxF 'Error: late php error' /tmp/order.log
+            grep -qE '^TypeError: ' /tmp/order.log
+            if grep -qF 'Stack trace:' /tmp/order.log; then exit 1; fi
+            if grep -qE '^#[0-9]+ ' /tmp/order.log; then exit 1; fi
+            grep -q '<error type="RuntimeException"' /tmp/order-junit.xml
+            grep -q '<error type="Error"' /tmp/order-junit.xml
+            grep -q '<error type="TypeError"' /tmp/order-junit.xml
+            if grep -qF 'ExceptionWrapper' /tmp/order-junit.xml; then exit 1; fi
+            test "$(grep -c '<error type=' /tmp/order-junit.xml)" -eq 3
+            test "$(grep -c '<failure type=' /tmp/order-junit.xml)" -eq 2
+            test "$(grep -c '<skipped' /tmp/order-junit.xml)" -eq 2
+            if grep -qF 'counit notice:' /tmp/order.err; then exit 1; fi
+          done
+
       - name: Test Failed assert() Statements
         # TestResult::run() counts a failed assert() statement (an AssertionError leaving
         # runBare()) as one assertion and reports a failure. Thrown after the test's first yield

@@ -6,6 +6,8 @@ namespace Deminy\Counit;
 
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\AssertionFailedError;
+use PHPUnit\Framework\Exception as PHPUnitException;
+use PHPUnit\Framework\ExceptionWrapper;
 use PHPUnit\Framework\TestResult;
 use PHPUnit\Framework\Warning;
 use PHPUnit\Runner\AfterLastTestHook;
@@ -192,23 +194,6 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
             // status stays "passed" (the run already moved past it), and the printer appends a
             // late S/I progress character -- both documented. Runs before the useless-test pass
             // below so the listener verdicts re-mark the replayed tests as aborted.
-            if (Counit::$testResult instanceof TestResult) {
-                foreach (Counit::$deferredSkips as $description => $throwable) {
-                    $test = Counit::$deferredSkipTests[$description] ?? null;
-                    if ($test === null) {
-                        continue;
-                    }
-
-                    try {
-                        Counit::$testResult->addError($test, $throwable, 0.0);
-                        unset(Counit::$deferredSkips[$description]);
-                    } catch (\Throwable $t) {
-                        // Left in $deferredSkips: the script's notice reports it instead.
-                    }
-                }
-            }
-            Counit::$deferredSkipTests = [];
-
             // Replay the failure/error verdicts the same way: a body (or in-coroutine hook)
             // Throwable that arrived only after the test's first yield lands in
             // Counit::$deferredFailures, and used to surface only in the `counit` script's
@@ -220,34 +205,16 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
             // warning goes to addWarning(), as TestResult::run() classifies it. A successfully
             // replayed entry leaves $deferredFailures, so the script's block only reports what
             // could not be recorded -- and only that fallback still forces exit code 1.
-            if (Counit::$testResult instanceof TestResult) {
-                foreach (Counit::$deferredFailures as $description => $throwable) {
-                    $test = Counit::$deferredFailureTests[$description] ?? null;
-                    if ($test === null) {
-                        continue;
-                    }
-
-                    try {
-                        if ($throwable instanceof Warning) {
-                            // A PHPUnit warning (addWarning(), a deprecated assertion or
-                            // expectation method, ...) is thrown by runBare() itself, at its
-                            // very end -- for a test that yielded, after the first yield.
-                            // TestResult::run() catches that class ahead of everything else
-                            // and records a warning: exit code 0, not the error (exit code 2)
-                            // addError() would make of it.
-                            Counit::$testResult->addWarning($test, $throwable, 0.0);
-                        } elseif ($throwable instanceof AssertionFailedError) {
-                            Counit::$testResult->addFailure($test, $throwable, 0.0);
-                        } else {
-                            Counit::$testResult->addError($test, $throwable, 0.0);
-                        }
-                        unset(Counit::$deferredFailures[$description]);
-                    } catch (\Throwable $t) {
-                        // Left in $deferredFailures: the script's block reports it instead.
-                    }
-                }
-            }
-            Counit::$deferredFailureTests = [];
+            //
+            // Both kinds are replayed in ONE pass, in the order their tests started -- the order
+            // blocking PHPUnit reports them in -- rather than in the order their coroutines
+            // happened to finish: the trailing progress characters and each listing section
+            // then read as in a blocking run. (A verdict PHPUnit reached natively, before a
+            // yield, is already recorded and still precedes them in its section.) A late error
+            // that is not a PHPUnit exception is wrapped the way TestResult::run() wraps it, so
+            // that its listing has PHPUnit's format -- class, message and the filtered trace --
+            // instead of PHP's raw string form with the full stack; see lateError().
+            $this->replayLateVerdicts();
 
             // Emit the "did not perform any assertions" verdicts (and their mirror) PHPUnit
             // could not reach on its own, now that every coroutine has drained and the per-test
@@ -271,6 +238,96 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
                 + AssertionCountListener::lostAssertionCount()
                 + Attribution::relocatedCount()
             );
+        }
+    }
+
+    /**
+     * Hand the verdicts that only became known after a test's first yield to PHPUnit, in the
+     * order their tests started. A replayed entry leaves Counit::$deferredSkips /
+     * $deferredFailures, so the `counit` script only reports what could not be recorded.
+     */
+    private function replayLateVerdicts(): void
+    {
+        $result = Counit::$testResult;
+        if ($result instanceof TestResult) {
+            $rank    = array_flip(array_keys(AssertionCountListener::recordedTests()));
+            $entries = [];
+            foreach (Counit::$deferredSkips as $description => $throwable) {
+                if (isset(Counit::$deferredSkipTests[$description])) {
+                    $entries[] = [true, $description, Counit::$deferredSkipTests[$description], $throwable];
+                }
+            }
+            foreach (Counit::$deferredFailures as $description => $throwable) {
+                if (isset(Counit::$deferredFailureTests[$description])) {
+                    $entries[] = [false, $description, Counit::$deferredFailureTests[$description], $throwable];
+                }
+            }
+
+            // A stable sort by start position: usort() is not stable before PHP 8.0, so the
+            // position in the unsorted list breaks ties (several verdicts of one test: its
+            // skips first, then in completion order), and a test PHPUnit never recorded sorts
+            // last.
+            $order = [];
+            foreach ($entries as $index => $entry) {
+                $key           = spl_object_id($entry[2]);
+                $order[$index] = [isset($rank[$key]) ? $rank[$key] : PHP_INT_MAX, $index];
+            }
+            asort($order);
+
+            foreach (array_keys($order) as $index) {
+                [$isSkip, $description, $test, $throwable] = $entries[$index];
+
+                try {
+                    if ($isSkip) {
+                        // PHPUnit 8/9 route SkippedTest/IncompleteTest to their own records.
+                        $result->addError($test, $throwable, 0.0);
+                        unset(Counit::$deferredSkips[$description]);
+
+                        continue;
+                    }
+
+                    if ($throwable instanceof Warning) {
+                        // A PHPUnit warning (addWarning(), a deprecated assertion or
+                        // expectation method, ...) is thrown by runBare() itself, at its very
+                        // end -- for a test that yielded, after the first yield.
+                        // TestResult::run() catches that class ahead of everything else and
+                        // records a warning: exit code 0, not the error (exit code 2)
+                        // addError() would make of it.
+                        $result->addWarning($test, $throwable, 0.0);
+                    } elseif ($throwable instanceof AssertionFailedError) {
+                        $result->addFailure($test, $throwable, 0.0);
+                    } else {
+                        $result->addError($test, self::lateError($throwable), 0.0);
+                    }
+                    unset(Counit::$deferredFailures[$description]);
+                } catch (\Throwable $t) {
+                    // Left in its list: the script's block or notice reports it instead.
+                }
+            }
+        }
+
+        Counit::$deferredSkipTests    = [];
+        Counit::$deferredFailureTests = [];
+    }
+
+    /**
+     * TestResult::run() never hands a foreign Throwable to addError() as it is: it wraps it in
+     * an ExceptionWrapper, whose string form is what the result printer lists ("Class: message"
+     * and PHPUnit's filtered trace). An unwrapped one is listed as PHP renders it -- message,
+     * file and line in one row and the complete stack trace. PHPUnit's own exceptions are passed
+     * through, as there. Should the wrapper be unusable, the Throwable is reported unwrapped:
+     * the verdict matters more than the format of its listing.
+     */
+    private static function lateError(\Throwable $throwable): \Throwable
+    {
+        if ($throwable instanceof PHPUnitException) {
+            return $throwable;
+        }
+
+        try {
+            return new ExceptionWrapper($throwable);
+        } catch (\Throwable $t) {
+            return $throwable;
         }
     }
 
