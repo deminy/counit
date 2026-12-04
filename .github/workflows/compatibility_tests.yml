@@ -1630,6 +1630,136 @@ jobs:
             ' ✔ Suppressed deprecation after yield' > /tmp/testdox.expected
           rows /tmp/testdox.log | diff /tmp/testdox.expected -
 
+      - name: Test Open Test Reporting Log Of Late Verdicts
+        # PHPUnit streams the Open Test Reporting log: a test's entry is written at its first
+        # yield, as SUCCESSFUL, with the credited assertion count and the time to that yield, and
+        # a verdict replayed after the drain started a second entry for the test, the last of
+        # which was never ended (its verdict was not in the file at all). OtrXmlCorrector has the
+        # logger end that entry and rewrites the finished file: one entry per test, with its
+        # real result, count and duration. The summary below is identical with and without
+        # Swoole. The logger of PHPUnit releases before 12.5.40 / 13.4.3 is not corrected (it
+        # wrote ends without an ID in plain PHPUnit runs, too), and its log has no counts.
+        run: |
+          if ! php -r 'require "vendor/autoload.php"; exit(Deminy\Counit\Helper::phpunitIncludes(["12.5" => "12.5.40", "13.4" => "13.4.3"]) ? 0 : 1);'; then
+            echo "The Open Test Reporting log is not corrected for this PHPUnit release."
+            exit 0
+          fi
+
+          # One line per test entry: name, result, assertion count (where the schema has one),
+          # whether the entry lasted about a second, and its number of reported issues. A second
+          # entry for a test, an entry without an end or an end without an entry fails.
+          cat > /tmp/otr-summary.php <<'PHP'
+          <?php
+          $document = new DOMDocument();
+          $document->load($argv[1]) || exit(1);
+          $entries = [];
+          foreach ($document->documentElement->childNodes as $node) {
+              if (!$node instanceof DOMElement || !$node->hasAttribute('id')) {
+                  continue;
+              }
+              $id = $node->getAttribute('id');
+              if ($node->localName === 'started') {
+                  $class = null;
+                  foreach ($node->getElementsByTagName('*') as $child) {
+                      $class = $child->localName === 'methodSource' ? $child->getAttribute('className') : $class;
+                  }
+                  isset($entries[$id]) && exit("duplicate id $id\n");
+                  $entries[$id] = ['name' => $node->getAttribute('name'), 'class' => $class, 'start' => $node->getAttribute('time'), 'status' => null, 'count' => '-', 'issues' => 0, 'ends' => 0];
+              } elseif (!isset($entries[$id])) {
+                  exit("no entry for id '$id'\n");
+              } elseif ($node->localName === 'reported') {
+                  foreach ($node->getElementsByTagName('*') as $child) {
+                      $entries[$id]['issues'] += (int) ($child->localName === 'issue');
+                  }
+              } elseif ($node->localName === 'finished') {
+                  $entries[$id]['ends']++;
+                  $entries[$id]['end'] = $node->getAttribute('time');
+                  foreach ($node->getElementsByTagName('*') as $child) {
+                      if ($child->localName === 'result') {
+                          $entries[$id]['status'] = $child->getAttribute('status');
+                      } elseif ($child->localName === 'assertions') {
+                          $entries[$id]['count'] = $child->getAttribute('count');
+                      }
+                  }
+              }
+          }
+          $names = [];
+          foreach ($entries as $id => $entry) {
+              $entry['ends'] === 1 || exit("entry $id has {$entry['ends']} ends\n");
+              if ($entry['class'] === null) {
+                  continue;
+              }
+              isset($names[$entry['class']][$entry['name']]) && exit("second entry for {$entry['name']}\n");
+              $names[$entry['class']][$entry['name']] = true;
+              $seconds = (new DateTimeImmutable($entry['end']))->format('U.u') - (new DateTimeImmutable($entry['start']))->format('U.u');
+              echo $entry['name'], ' | ', $entry['status'], ' | ', $entry['count'], ' | ', $seconds >= 0.9 ? 'slow' : 'fast', ' | ', $entry['issues'], "\n";
+          }
+          PHP
+          sed -i 's/^          //' /tmp/otr-summary.php
+          # Counts and reported issues are in the log as of PHPUnit 13.4.
+          if php -r 'require "vendor/autoload.php"; exit(version_compare(PHPUnit\Runner\Version::series(), "13.4", ">=") ? 0 : 1);'; then detailed=1; else detailed=0; fi
+          expect() { if [ "$detailed" = 1 ]; then cat; else sed -E 's/ \| [0-9]+ \| (slow|fast) \| [0-9]+$/ | - | \1 | 0/'; fi > /tmp/otr.expected; }
+
+          rc=0
+          ./counit -c phpunit.xml.dist --log-otr /tmp/otr.xml tests/regression/LateFailureTest.php > /tmp/otr.log 2> /tmp/otr.err || rc=$?
+          cat /tmp/otr.log /tmp/otr.err
+          test "$rc" -eq 2
+          if grep -qF 'counit notice:' /tmp/otr.err; then exit 1; fi
+          expect <<'EOF'
+          testPassesAfterYield | SUCCESSFUL | 2 | slow | 0
+          testFailsAfterYield | FAILED | 2 | slow | 0
+          testErrorsAfterYield | ERRORED | 1 | slow | 0
+          testDataSetFailsAfterYield with data set "passing set" | SUCCESSFUL | 1 | slow | 0
+          testDataSetFailsAfterYield with data set "failing set" | FAILED | 2 | slow | 0
+          EOF
+          php /tmp/otr-summary.php /tmp/otr.xml | diff /tmp/otr.expected -
+          grep -qF 'deliberate data-set failure after the yield' /tmp/otr.xml
+
+          ./counit -c phpunit.xml.dist --log-otr /tmp/otr.xml tests/regression/LateSkipTest.php > /tmp/otr.log 2> /tmp/otr.err
+          cat /tmp/otr.log /tmp/otr.err
+          if grep -qF 'counit notice:' /tmp/otr.err; then exit 1; fi
+          expect <<'EOF'
+          testSkippedBeforeYield | SKIPPED | 0 | fast | 0
+          testSkippedAfterYield | SKIPPED | 0 | slow | 0
+          testIncompleteAfterYield | ABORTED | 0 | slow | 0
+          EOF
+          php /tmp/otr-summary.php /tmp/otr.xml | diff /tmp/otr.expected -
+
+          # A risky verdict and the diagnostics of the drain are reported in the test's entry.
+          if [ "$detailed" = 1 ]; then
+            ./counit -c phpunit.xml.dist --log-otr /tmp/otr.xml tests/regression/UselessTestTest.php > /tmp/otr.log 2> /tmp/otr.err
+            cat /tmp/otr.log /tmp/otr.err
+            if grep -qF 'counit notice:' /tmp/otr.err; then exit 1; fi
+            php /tmp/otr-summary.php /tmp/otr.xml | tee /tmp/otr.summary
+            test "$(grep -c ' | SUCCESSFUL | [0-9]* | [a-z]* | 1$' /tmp/otr.summary)" -eq 2
+
+            # A diagnostic that arrives while another test is joined makes the logger split
+            # both tests' entries; each has one entry again, with its own result and issue.
+            # (The joined tests' entries then lack the assertion count: not compared.)
+            rc=0
+            ./counit -c phpunit.xml.dist --log-otr /tmp/otr.xml tests/regression/OtrJoinedDiagnosticTest.php > /tmp/otr.log 2> /tmp/otr.err || rc=$?
+            cat /tmp/otr.log /tmp/otr.err
+            test "$rc" -eq 1
+            if grep -qF 'counit notice:' /tmp/otr.err; then exit 1; fi
+            printf '%s\n' \
+              'testInFlight | SUCCESSFUL | 1' \
+              'testJoinedPasses | SUCCESSFUL | 0' \
+              'testInFlightAgain | SUCCESSFUL | 1' \
+              'testJoinedFails | FAILED | 0' > /tmp/otr.expected
+            php /tmp/otr-summary.php /tmp/otr.xml | sed -E 's/ \| [-0-9]+ \| (slow|fast) \| / | /' | diff /tmp/otr.expected -
+          fi
+
+          # A log that is not written to a regular file cannot be rewritten: the late verdicts
+          # stay in their own entries (the last one ended, too), and a notice names the reason
+          # (provoked and asserted here, so it is not printed into the step's log).
+          ./counit -c phpunit.xml.dist --no-output --log-otr php://stdout tests/regression/LateSkipTest.php > /tmp/otr.xml 2> /tmp/otr.err
+          php -r '$d = new DOMDocument(); exit((int) !($d->load($argv[1]) && $d->getElementsByTagName("result")->length >= 3));' /tmp/otr.xml
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+            grep -qF 'counit notice: could not correct the Open Test Reporting log (it is not written to a regular file)' /tmp/otr.err
+          elif grep -qF 'counit notice:' /tmp/otr.err; then
+            exit 1
+          fi
+
       - name: Test Run History And Duration Corrections
         # PHPUnit persists its test-run history (PHPUnit 13; the result cache on 12.5, different
         # file name, same JSON shape) when the root suite finishes -- before counit's drain -- so

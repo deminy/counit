@@ -67,6 +67,16 @@ class JunitXmlCorrector
     }
 
     /**
+     * The finished tests of the run: class name => test name => their IDs, in emission order.
+     *
+     * @return array<string, array<string, list<string>>>
+     */
+    public static function recordedTestIds(): array
+    {
+        return self::$testIdsByClass;
+    }
+
+    /**
      * Rewrites the JUnit report's assertion counts; call once every test coroutine has drained.
      */
     public static function correct(): void

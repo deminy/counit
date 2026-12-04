@@ -135,6 +135,7 @@ final class CounitExtension implements Extension
         if (Helper::isCoroutineFriendly()) {
             // First, so that its subscribers are notified ahead of the TestDox collector's.
             TestDoxCorrector::register($configuration, $facade);
+            OtrXmlCorrector::register($configuration, $facade);
 
             if (TimeLimit::enforcedForRun()) {
                 TimeLimit::announceSerializedRun();
@@ -409,6 +410,7 @@ final class CounitExtension implements Extension
                     UselessTests::emitDeferred();
                     HandlerIsolation::emitDeferred();
                     TestDoxCorrector::finish();
+                    OtrXmlCorrector::finish();
 
                     // The late verdicts above exempt their tests from risky checks PHPUnit made
                     // at the first yield; see SurplusRiskyVerdicts.
