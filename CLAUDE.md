@@ -180,13 +180,16 @@ documented per feature in `docs/compatibility.md`.
 - `NotSuccessfulHook` calls `onNotSuccessfulTest()` inside the test's coroutine for a verdict reached after the first
   yield; PHPUnit's own call came at the first yield, when nothing had failed.
 - `Diagnostics` registers its delegating error handler *only* while the main coroutine is suspended; a permanently
-  registered handler silently disables PHPUnit 12.5's own. PHPUnit finds the test a diagnostic belongs to on the
-  call stack, so every coroutine counit starts runs inside `Diagnostics::onStackOf($test, ...)`. That test is
-  also the coroutine's owner for `Attribution`, `Coverage` and `HandlerIsolation`, but only when it is the test
-  the creating coroutine runs for (`Attribution::runningHere()`); otherwise the coroutine has no owner. A handler
-  registered before PHPUnit's (bootstrap script, `setUpBeforeClass()`) is forwarded to as the installed PHPUnit
-  does (13.2+): while the main coroutine is suspended, `Diagnostics` writes two private `ErrorHandler` properties
-  (the previous handler and the original error-reporting level) and restores them on resume (notice key
+  registered handler silently disables PHPUnit 12.5's own. A `CoroutineGroup` a manual-approach test runs in the
+  test method waits on the main coroutine too: `Attribution::awaitingMembers()` registers the handler for that
+  wait (unless the test has a handler of its own on top) and has `HandlerIsolation` take the waiting test's base
+  depth again afterwards, since the stack below its handlers changes meanwhile. PHPUnit finds the test a diagnostic
+  belongs to on the call stack, so every coroutine counit starts runs inside `Diagnostics::onStackOf($test, ...)`.
+  That test is also the coroutine's owner for `Attribution`, `Coverage` and `HandlerIsolation`, but only when it is
+  the test the creating coroutine runs for (`Attribution::runningHere()`); otherwise the coroutine has no owner. A
+  handler registered before PHPUnit's (bootstrap script, `setUpBeforeClass()`) is forwarded to as the installed
+  PHPUnit does (13.2+): while the main coroutine is suspended, `Diagnostics` writes two private `ErrorHandler`
+  properties (the previous handler and the original error-reporting level) and restores them on resume (notice key
   `previous-error-handler`).
 
 ### `0.x` specifics
