@@ -227,6 +227,8 @@ Statements about _PHPUnit_ 13.5 describe an unreleased version, measured on its 
   for requests made from `CoroutineGroup` callables and from that cleanup. The abort remains for a request made in
   `setUp()`, in a test that does not run in a _counit_ coroutine, in a coroutine the test started itself, for a
   test that answers each aborted request with another one more than eight times, and for any fatal error.
+  Swoole 5.1 and 6.0 built without `--enable-swoole-curl` (the default of a PECL build) crash instead, with exit
+  code 134, when the process ends while a test waits in a curl request; _counit_ does not prevent that.
 * **Invocations that run no tests** are routed to plain blocking _PHPUnit_ when _PHPUnit_'s own CLI parser and
   configuration-file finder identify them. A bail-out _PHPUnit_ only reaches after loading the XML configuration
   happens inside the scheduler, where Swoole intercepts `exit()`; _counit_ removes the crash report _PHPUnit_
