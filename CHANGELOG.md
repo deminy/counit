@@ -274,6 +274,61 @@ Major release: counit now targets **PHPUnit ~13.0** on **PHP >= 8.4.1**.
 
 **Full changelog**: https://github.com/deminy/counit/compare/0.2.1...1.0.0
 
+## 0.3.6 - 2026-12-04
+
+Bug-fix release for the PHPUnit 8/9 maintenance series: results that only become known after a test's first yield
+now match plain PHPUnit more closely, mostly in the manual approach, and Swoole 6.3 is supported. Several fixes are
+ports from 1.1.7. Supported versions are unchanged (PHPUnit ~8.0 / ~9.0 on PHP >= 7.2), and no test needs changing.
+**Upgrade if you run Swoole 6.3 or use the manual approach** (`Counit::create()`).
+
+**Upgrade note.** A run that passed can now fail, where it only passed because counit missed something: an
+expectation or a mock a manual-approach test registers after its first yield is now verified, and a failed
+`assert()` statement after a yield is a failure. A test that calls `exit()` now ends the run, as under plain PHPUnit.
+
+### Bug fixes
+
+- **`error_reporting()` levels survive on Swoole 6.3**, as in 1.1.7. Swoole 6.3 gives every coroutine its own level,
+  so a level set in a bootstrap file, in `setUpBeforeClass()` or, in the manual approach, in `setUp()` was lost
+  inside the test. (3b4a254)
+- **A test that calls `exit()` ends the run**, as in 1.1.7: at once and with the status given, as plain PHPUnit 8/9
+  do, which print no message. Before, the test errored with `Swoole\ExitException` and the run went on to its
+  summary and exit code 2. In the manual approach an `exit()` in `setUp()` or `tearDown()` still errors. (ffe6598)
+- **Manual approach: what a test registers after its first yield is verified.** An exception expectation, a mock or
+  an output expectation registered after a yield was ignored: a missing exception or an unmet mock expectation
+  passed, and an expected exception was an error. A mock created in `tearDown()` is left alone, as under PHPUnit.
+  (504c635, eee1fdc, 3878cac)
+- **Manual approach: `onNotSuccessfulTest()` is called for a failure, error, skip or incomplete reached after the
+  first yield**, once per test, and what it throws becomes the verdict; as in 1.1.7. (c192780)
+- **A failed `assert()` statement after a yield is a failure**, counted as one assertion, not an error; the
+  assertion is counted as in 1.1.7. (b470203)
+- **A late PHPUnit warning is a warning.** A warning PHPUnit raises at the end of a test that yielded (a deprecated
+  assertion method, for one) was reported as an error with exit code 2. (5616fb0)
+- **"No assertions" risky checks no longer blame a test for its neighbours' assertions.** A test waiting on network
+  or database IO, a `@depends` producer and a test with backed-up global state were charged with what other tests
+  asserted meanwhile: a `@doesNotPerformAssertions` test was reported as risky, or a producer without assertions
+  was not. (0515d23, d84b410)
+- **A process-isolated test with a backup annotation no longer loses other tests' assertions**, as in 1.1.7. counit
+  waited for the tests in flight before it, which dropped what they asserted from the run's total. (11edfef)
+- **Notices after a yield are reported when a test starts a coroutine of its own** with `go()` that sleeps through
+  `Counit::sleep()`, as in 1.1.7; before, a later notice could pass silently. (421ad07)
+- **Late output and the `--fail-on-*` exit code follow the configuration in use.** Output of a manual-approach body
+  that ends after its first yield goes to STDERR with `--stderr` or `stderr="true"`. The exit code no longer misses
+  a configuration given as a directory, nor reads one alongside `--no-configuration`. (9d037a1)
+
+### Changes
+
+- **Late verdicts are listed in the order the tests started**, as in 1.1.7, and a late error in PHPUnit's own
+  format, not with PHP's raw rendering and complete stack trace. (f7152ae)
+- **counit's own frames are left out of stack traces**, as in 1.1.7. (a00e84e)
+- **Swoole 4.8 and newer is documented as supported**, as in 1.1.7. `README.md` lists the oldest Swoole series per
+  line; the series older than 6.1 (4.8, 5.0, 5.1 and 6.0) are optionally supported: they work and are tested, but a
+  fix that cannot be made to work on one of them may be released for Swoole 6.1 and newer only. (e56d2a9, 1a78dd8)
+- **`docs/compatibility.md` is rewritten**: it shares its feature matrix with the 1.x line, its notes are measured
+  on PHPUnit 8.0 and 9.6, and it says how much memory a large run needs under Swoole. (7595e4a, 2c850e7, 2784c55,
+  8a2190c)
+
+**Full changelog**: https://github.com/deminy/counit/compare/0.3.5...0.3.6
+
 ## 0.3.5 - 2026-11-09
 
 Bug-fix release for the PHPUnit 8/9 maintenance series. Supported versions are unchanged (PHPUnit ~8.0 / ~9.0 on
