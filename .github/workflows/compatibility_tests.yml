@@ -811,6 +811,61 @@ jobs:
             'onNotSuccessfulTest(testFailureAfterYield): PHPUnit\Framework\AssertionFailedError: manual-approach failure after the yield' \
             | diff - /tmp/transform.calls
 
+      - name: Test Deferred Cleanups In Both Modes
+        # The cleanups a test registers with Counit::defer() run once the body (and, in the
+        # automatic approach, tearDownCoroutine()) has finished and before tearDown(), in reverse
+        # registration order; what a cleanup throws counts as thrown by the test method, unless
+        # the method threw itself. In blocking mode that held for Counit::create() only: a
+        # cleanup registered in an automatic-approach test body, or inside
+        # Counit::createAndJoin(), never ran; with Swoole an automatic-approach test's cleanups
+        # ran after tearDown(). A cleanup that a cleanup registers runs too, with the call it
+        # belongs to: it used to run, be dropped, or be left for an enclosing call depending on
+        # the mode. The fixtures print each test's steps as one line; the same summary and lines
+        # are expected with and without Swoole.
+        run: |
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/DeferredCleanupTest.php > /tmp/defer.log 2> /tmp/defer.err || rc=$?
+          cat /tmp/defer.log /tmp/defer.err
+          test "$rc" -eq 2
+          if grep -qF 'counit notice:' /tmp/defer.err; then exit 1; fi
+          if grep -qF 'already been reported as passed' /tmp/defer.err; then exit 1; fi
+          grep -qF 'Tests: 17, Assertions: 20, Errors: 3, Failures: 4, Skipped: 2.' /tmp/defer.log
+          cat /tmp/defer.log /tmp/defer.err | grep -ao 'ORDER .*' | sort > /tmp/defer.calls
+          printf '%s\n' \
+            'ORDER testBodyFailsAfterYield: tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testBodyFailsAndCleanupThrows: tearDownCoroutine > cleanup throws > tearDown' \
+            'ORDER testBodySkipsAfterYield: tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testCleanupAsserts: tearDownCoroutine > cleanup asserted twice > tearDown' \
+            'ORDER testCleanupFailsAssertion: tearDownCoroutine > cleanup fails > tearDown' \
+            'ORDER testCleanupRegistersCleanup: body end > tearDownCoroutine > cleanup > cleanup registered by the cleanup > tearDown' \
+            'ORDER testCleanupSkips: tearDownCoroutine > cleanup skips > tearDown' \
+            'ORDER testCleanupThrowsAfterYield: body end > tearDownCoroutine > cleanup before the throwing one > cleanup throws > tearDown' \
+            'ORDER testCleanupThrowsNoYield: body end > tearDownCoroutine > cleanup throws > tearDown' \
+            'ORDER testDataSet with data set "failing": tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testDataSet with data set "passing": tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testDependent: tearDownCoroutine > tearDown' \
+            'ORDER testIsolated: body end > tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testNoYield: body end > tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testProducer: body end > tearDownCoroutine > cleanup > tearDown' \
+            'ORDER testSeveral: body end > tearDownCoroutine > cleanup 3 > cleanup 2 > cleanup 1 > tearDown' \
+            'ORDER testYields: body end > tearDownCoroutine > cleanup > tearDown' \
+            | diff - /tmp/defer.calls
+          ./counit -c phpunit.xml.dist tests/regression/DeferredCleanupPostConditionTest.php > /tmp/defer.log 2> /tmp/defer.err
+          cat /tmp/defer.log /tmp/defer.err
+          grep -qF 'OK (1 test, 1 assertion)' /tmp/defer.log
+          cat /tmp/defer.log /tmp/defer.err | grep -qaF 'ORDER testYields: body end > tearDownCoroutine > cleanup > assertPostConditions > tearDown'
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/DeferredCleanupManualTest.php > /tmp/defer.log 2> /tmp/defer.err || rc=$?
+          cat /tmp/defer.log /tmp/defer.err
+          test "$rc" -eq 2
+          grep -qF 'Tests: 4, Assertions: 5, Errors: 1.' /tmp/defer.log
+          cat /tmp/defer.log /tmp/defer.err | grep -o 'cleanup(.*' | sort > /tmp/defer.calls
+          printf '%s\n' \
+            'cleanup(testCreateAndJoinRunsCleanup): ran' \
+            'cleanup(testCreateRunsCleanup): ran' \
+            'cleanup(testNestedCleanupRegistersCleanup): ran with the nested call' \
+            | diff - /tmp/defer.calls
+
       - name: Test Error/Exception Handler Isolation
         # PHPUnit snapshots the error/exception handler stacks at the top of runBare() and
         # compares/restores them at its bottom -- under counit, the body's first yield --

@@ -457,34 +457,7 @@ class Counit
             return ($id !== false) ? $id : -1; // @phpstan-ignore return.type
         }
 
-        // Blocking mode: run the callable directly; cleanups it registered via defer() run right
-        // after it, preserving the same ordering as coroutine mode. Nested create() calls share
-        // the same (non-)coroutine ID here, so the caller's pending cleanups are set aside first.
-        $cid            = self::currentCoroutineId();
-        $parentDeferred = self::$deferred[$cid] ?? [];
-        unset(self::$deferred[$cid]);
-        $bodyThrew = false;
-
-        try {
-            $callable();
-        } catch (\Throwable $e) {
-            $bodyThrew = true;
-            throw $e;
-        } finally {
-            try {
-                self::runDeferred($cid);
-            } catch (\Throwable $e) {
-                // The body's Throwable takes precedence, the same way PHPUnit itself prioritizes
-                // a test failure over a subsequent tearDown() error.
-                if (!$bodyThrew) {
-                    throw $e;
-                }
-            } finally {
-                if ($parentDeferred !== []) {
-                    self::$deferred[$cid] = $parentDeferred;
-                }
-            }
-        }
+        self::runWithDeferred($callable);
 
         return 0;
     }
@@ -636,7 +609,7 @@ class Counit
     public static function createAndJoin(callable $callable): mixed
     {
         if (!Helper::isCoroutineFriendly()) {
-            return $callable();
+            return self::runWithDeferred($callable);
         }
 
         // See create(): the same warn-once, for a run whose first coroutine is a joined one.
@@ -771,6 +744,50 @@ class Counit
         }
 
         return $key;
+    }
+
+    /**
+     * Runs the callable directly and returns what it returns; cleanups it registered via defer()
+     * run right after it, in reverse registration order. This is blocking mode's create() and
+     * createAndJoin(), and the scope TestCase::invokeTestMethod() puts around the test body in
+     * both modes, so that an automatic-approach test's cleanups run at the same point with and
+     * without Swoole: after the body and tearDownCoroutine(), before tearDown(). What a cleanup
+     * throws is thrown from here like a Throwable of the callable itself, unless the callable
+     * threw: its Throwable takes precedence. Nested calls can share one (non-)coroutine ID, so
+     * the caller's pending cleanups are set aside first.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     *
+     * @throws \Throwable whatever the callable threw, or else what a cleanup threw
+     */
+    public static function runWithDeferred(callable $callable): mixed
+    {
+        $cid            = self::currentCoroutineId();
+        $parentDeferred = self::$deferred[$cid] ?? [];
+        unset(self::$deferred[$cid]);
+        $bodyThrew = false;
+
+        try {
+            return $callable();
+        } catch (\Throwable $e) {
+            $bodyThrew = true;
+
+            throw $e;
+        } finally {
+            try {
+                self::runDeferred($cid);
+            } catch (\Throwable $e) {
+                // The body's Throwable takes precedence, the same way PHPUnit itself prioritizes
+                // a test failure over a subsequent tearDown() error.
+                if (!$bodyThrew) {
+                    throw $e;
+                }
+            } finally {
+                if ($parentDeferred !== []) {
+                    self::$deferred[$cid] = $parentDeferred;
+                }
+            }
+        }
     }
 
     /**
@@ -923,21 +940,24 @@ class Counit
      * Runs (and forgets) the cleanup callbacks registered under the given coroutine ID, in reverse
      * registration order. Every callback runs even when an earlier one throws -- skipping the rest
      * would leak the resources they were meant to release -- and the first Throwable is rethrown
-     * afterwards so the failure still surfaces.
+     * afterwards so the failure still surfaces. A cleanup that a cleanup registers runs as well,
+     * once those registered before it have run: left behind, it would be dropped in one place and
+     * run with an enclosing call's cleanups in another, depending on the mode.
      */
     private static function runDeferred(int $cid): void
     {
-        $stack = self::$deferred[$cid] ?? [];
-        unset(self::$deferred[$cid]);
-
         $firstFailure = null;
 
-        foreach (array_reverse($stack) as $cleanup) {
-            try {
-                $cleanup();
-            } catch (\Throwable $e) {
-                if ($firstFailure === null) {
-                    $firstFailure = $e;
+        while (($stack = self::$deferred[$cid] ?? []) !== []) {
+            unset(self::$deferred[$cid]);
+
+            foreach (array_reverse($stack) as $cleanup) {
+                try {
+                    $cleanup();
+                } catch (\Throwable $e) {
+                    if ($firstFailure === null) {
+                        $firstFailure = $e;
+                    }
                 }
             }
         }

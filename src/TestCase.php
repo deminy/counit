@@ -319,22 +319,14 @@ class TestCase extends BaseTestCase
                     $bodyThrowable = null;
 
                     try {
-                        return parent::invokeTestMethod($methodName, $testArguments);
+                        return $this->invokeTestMethodWithCleanups($methodName, $testArguments);
                     } catch (\Throwable $t) {
                         $bodyThrowable = $t;
 
                         throw $t;
                     } finally {
-                        try {
-                            $this->tearDownCoroutine();
-                        } catch (\Throwable $t) {
-                            $bodyThrowable ??= $t;
-
-                            throw $t;
-                        } finally {
-                            if (!$restored) {
-                                $this->invokeRelocatedAfterTestHooks($bodyThrowable);
-                            }
+                        if (!$restored) {
+                            $this->invokeRelocatedAfterTestHooks($bodyThrowable);
                         }
                     }
                 });
@@ -358,40 +350,34 @@ class TestCase extends BaseTestCase
                 $bodyThrowable = null;
 
                 try {
-                    parent::invokeTestMethod($methodName, $testArguments);
+                    // The test method, tearDownCoroutine() and the Counit::defer() cleanups run
+                    // inside the coroutine, strictly after one another -- pass or fail. A
+                    // Throwable thrown there before the first yield errors the test
+                    // synchronously; after a yield it is reported once the run has drained
+                    // (see LateFailures).
+                    $this->invokeTestMethodWithCleanups($methodName, $testArguments);
                 } catch (\Throwable $t) {
                     $bodyThrowable = $t;
 
                     throw $t;
                 } finally {
-                    try {
-                        // Runs inside the coroutine, strictly after the test body -- pass or fail
-                        // -- unlike PHPUnit's own hook invocation, which runBare() (final) issues
-                        // on the main coroutine as soon as this callable first yields. A Throwable
-                        // thrown here before the first yield errors the test synchronously; after
-                        // a yield it is reported once the run has drained (see LateFailures).
-                        $this->tearDownCoroutine();
-                    } catch (\Throwable $t) {
-                        $bodyThrowable ??= $t;
-
-                        throw $t;
-                    } finally {
-                        // The relocated tearDown()/#[After] hooks run last, even when the body or
-                        // tearDownCoroutine() threw -- the same guarantee PHPUnit itself gives.
-                        // Skipped when the hooks were handed back to PHPUnit for this test (see
-                        // $useNativeAfterHooks), so they can never run twice.
-                        // Flipped by reference from the join callback below, before this
-                        // coroutine can resume.
-                        // A body that never yielded is handed back too: PHPUnit's own hook
-                        // invocation is still to come and has the correct timing, so it runs the
-                        // hooks once, with its exact rules -- an expected exception counts as a
-                        // passing body there, and a joined test cannot run them a second time.
-                        if (!$useNativeAfterHooks && !$createReturned) { // @phpstan-ignore booleanNot.alwaysTrue
-                            $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
-                        }
-                        if (!$useNativeAfterHooks) {
-                            $this->invokeRelocatedAfterTestHooks($bodyThrowable);
-                        }
+                    // The relocated tearDown()/#[After] hooks run last, even when the body, a
+                    // cleanup or tearDownCoroutine() threw -- the same guarantee PHPUnit itself
+                    // gives -- unlike PHPUnit's own hook invocation, which runBare() (final)
+                    // issues on the main coroutine as soon as this callable first yields.
+                    // Skipped when the hooks were handed back to PHPUnit for this test (see
+                    // $useNativeAfterHooks), so they can never run twice.
+                    // Flipped by reference from the join callback below, before this
+                    // coroutine can resume.
+                    // A body that never yielded is handed back too: PHPUnit's own hook
+                    // invocation is still to come and has the correct timing, so it runs the
+                    // hooks once, with its exact rules -- an expected exception counts as a
+                    // passing body there, and a joined test cannot run them a second time.
+                    if (!$useNativeAfterHooks && !$createReturned) { // @phpstan-ignore booleanNot.alwaysTrue
+                        $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
+                    }
+                    if (!$useNativeAfterHooks) {
+                        $this->invokeRelocatedAfterTestHooks($bodyThrowable);
                     }
                 }
             }, 1, function () use (&$useNativeAfterHooks): void {
@@ -402,14 +388,10 @@ class TestCase extends BaseTestCase
             return null;
         }
 
-        try {
-            return parent::invokeTestMethod($methodName, $testArguments);
-        } finally {
-            // Same ordering in blocking mode -- right after the test body, before PHPUnit's own
-            // tearDown() -- so the hook behaves identically in both modes, including in the
-            // non-coroutine child process of a process-isolated test.
-            $this->tearDownCoroutine();
-        }
+        // Blocking mode: the same body scope, so tearDownCoroutine() and the Counit::defer()
+        // cleanups behave identically in both modes, including in the non-coroutine child
+        // process of a process-isolated test.
+        return $this->invokeTestMethodWithCleanups($methodName, $testArguments);
     }
 
     /**
@@ -423,6 +405,25 @@ class TestCase extends BaseTestCase
      */
     protected function tearDownCoroutine(): void
     {
+    }
+
+    /**
+     * The test body as counit runs it in every mode: the test method, then tearDownCoroutine(),
+     * then the cleanups the body registered with Counit::defer() -- all before tearDown() and
+     * #[After] methods, whoever invokes those. What tearDownCoroutine() or a cleanup throws
+     * counts as thrown by the test method, unless the method threw itself.
+     *
+     * @param array<mixed> $testArguments
+     */
+    private function invokeTestMethodWithCleanups(string $methodName, array $testArguments): mixed
+    {
+        return Counit::runWithDeferred(function () use ($methodName, $testArguments): mixed {
+            try {
+                return parent::invokeTestMethod($methodName, $testArguments);
+            } finally {
+                $this->tearDownCoroutine();
+            }
+        });
     }
 
     /**
