@@ -210,6 +210,27 @@ A change is made only if all of these hold; otherwise the row is reported as "no
 - It keeps plain-PHPUnit results exact: the same summary line, listings, exit code and reports as before, or
   closer to plain PHPUnit where they differed. Tests and CI assert exact summary lines, not just exit codes.
 - It behaves correctly with and without Swoole, on every supported PHPUnit release of the branch.
+- Swoole 4.8 (on `0.x`) and Swoole 5.1 are the exceptions to "every supported Swoole series": their support is
+  optional. When a change works on Swoole 6.1 and newer and getting it to work on Swoole 4.8 or 5.1 becomes a
+  blocking issue, do not drop or hold the change for that: leave that series on the old behavior (fail-soft, no
+  crash, no false verdict), say so at the top of the report with what fails there and why, and the lead lists it
+  in the final report. The maintainers can then drop that series in a new major or minor release. They would
+  prefer not to, so try an ordinary fix for it first and skip it only when it blocks. Swoole 4.8 is the only series
+  for PHP 7 and for the PHPUnit 8.0.x/9.0.x floor releases, so a change skipped for 4.8 has no Swoole run on those:
+  say that too, and verify it there in blocking mode.
+- The supported Swoole series are listed in the "Swoole (optional)" column of the version table in `README.md`
+  (the same table on both branches) and in `CLAUDE.md`'s "Branches and versions" table. The column says `6.1+`,
+  so a newer 6.x or 7.x series is claimed before anyone tested it: the kit builds an image for every stable series
+  released since the last review, and the review checks the column, the README sentence naming the tested series
+  and the workflows against what it measured. A series the review finds unsupportable, or a new one it verified, is
+  proposed in the report as a change to them.
+- The review does not drop support for a Swoole series or a PHP version; that is the maintainers' decision and a
+  new major or minor release. When the request says a version is dropped, the docs teammate updates, on both
+  branches: the version table in `README.md` (the PHP and "Swoole (optional)" columns and the sentence naming the
+  tested series), `CLAUDE.md` (the "Branches and versions" table and every other place that names the version),
+  the workflows' matrices and `composer.json`; you update this skill where it names the version or carries a rule
+  about it, and the kit stops building that version's images. `CLAUDE.md` has the full list. Like the other shared text, authors do
+  not edit `README.md`; the docs teammate does, at the end.
 - It does not cost concurrency that runs have today. In particular, no new run-level join for a flag that is common
   in CI (`--fail-on-risky` was rejected for that reason).
 - Every access to a PHPUnit internal stays fail-soft and announces a fallback once through `Helper::notice()`;

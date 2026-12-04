@@ -95,11 +95,13 @@ Or, in your _composer.json_ file, make sure to have package _deminy/counit_ incl
 
 Please pick the _counit_ version matching the version of _PHPUnit_ used in your project:
 
-| counit | PHPUnit | PHP |
-|--------|--------------------|-----------|
-| ^1.1   | ~13.0              | >= 8.4.1  |
-| ^1.1   | ~12.5.24           | >= 8.3    |
-| ^0.3   | ~8.0, ~9.0         | >= 7.2    |
+| counit | PHPUnit | PHP | Swoole (optional) |
+|--------|--------------------|-----------|--------------------------|
+| ^1.1   | ~13.0              | >= 8.4.1  | 6.1+                     |
+| ^1.1   | ~12.5.24           | >= 8.3    | 5.1 (PHP 8.3 only), 6.1+ |
+| ^0.3   | ~8.0, ~9.0         | >= 7.2    | 4.8 (PHP 7), 5.1, 6.1+   |
+
+Without the Swoole extension _counit_ works exactly like _PHPUnit_ (in blocking mode).
 
 # Use "counit" in Your Project
 
