@@ -507,6 +507,20 @@ jobs:
               BackupIsolatedTest)          grep -qF 'OK (3 tests, 5 assertions)' /tmp/backup.log ;;
             esac
           done
+          # While PHPUnit waits for the child of a process-isolated test, the coroutine hooks are
+          # off, and on again afterwards. As of PHPUnit 13.5 that wait polls with usleep(), and
+          # a yield there lets the tests in flight assert while no counting window is open: the
+          # total came out short, with exit code 0 (see Helper::suspendCoroutineHooks()). The
+          # total shows that on PHPUnit 13.5 only; a second extension, registered after
+          # counit's, reports the switch itself on every release.
+          ./counit -c tests/regression/hook-switch/phpunit.xml tests/regression/BackupIsolatedTest.php > /tmp/backup.log 2> /tmp/backup.err
+          cat /tmp/backup.log /tmp/backup.err
+          grep -qF 'OK (3 tests, 5 assertions)' /tmp/backup.log
+          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
+            grep -qF 'coroutine hooks while PHPUnit waits for a child process: off' /tmp/backup.err
+            grep -qF 'coroutine hooks after the wait for a child process: on' /tmp/backup.err
+            if grep -qF -e 'waits for a child process: on' -e 'after the wait for a child process: off' /tmp/backup.err; then exit 1; fi
+          fi
           # Run-wide backup configuration: same exact output, serialized under Swoole (notice).
           rc=0
           ./counit -c phpunit.xml.dist --globals-backup tests/regression/BackupGlobalsTest.php > /tmp/backup-cfg.log 2> /tmp/backup-cfg.err || rc=$?
