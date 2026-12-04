@@ -1673,20 +1673,33 @@ jobs:
         # the scheduler and lets the counit script exit outside it. Called from setUp() (the
         # coroutine PHPUnit runs on), from a test's coroutine, from a coroutine nested in it,
         # and with a message instead of a status, while another test is in a 20-second sleep:
-        # the process ends at once, without a summary and without resuming that test. Where a
+        # the process ends at once, without a summary and without resuming that test. "request":
+        # a third test waits in a curl request meanwhile. Swoole 6.3 must not find a coroutine
+        # waiting on a curl handle that PHP frees at shutdown -- on PHP 8.5 its assertion aborts
+        # the process, exit code 134 -- so counit aborts that test first, as it aborts one that
+        # exceeded a time limit: its finally block runs, the rest of its body does not -- and so
+        # for the request that finally block makes, and for the requests two CoroutineGroup::run()
+        # callables of another test wait in. "joined": PHPUnit waits for the next test (it expects
+        # an exception), which catches the abort of its request and returns; PHPUnit must not be
+        # resumed, which would report that test and start the one after it. "producer": the same
+        # for a test PHPUnit waits for because another one depends on it. A Counit::defer()
+        # cleanup that is aborted in a request is the last one to run. Where a
         # test is the running one for PHPUnit (always in blocking mode, where the method is
         # exit(); under Swoole in setUp()) PHPUnit's shutdown handler reports the premature end
         # and, except on PHPUnit 13.0, makes the exit code 2.
         run: |
           swoole=0
           if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then swoole=1; fi
-          for where in setUp first test nested message; do
+          for where in setUp first test nested message request joined producer; do
             rc=0
             start=$SECONDS
             # "first": the call is made before anything has yielded, when the scheduler's event
             # loop has not started; the sleeping test is left out, so nothing ever yields.
             filter=test
             if [ "$where" = first ]; then filter='testEndsTheProcess|testIsNotStartedAfterTheEnd'; fi
+            if [ "$where" = request ]; then filter='testRequestsMeanwhile|testRequestsInAGroupMeanwhile|testRequestsInACleanupMeanwhile|testEndsTheProcess|testIsNotStartedAfterTheEnd'; fi
+            if [ "$where" = joined ]; then filter='testEndsTheProcess|testCatchesTheAbortOfItsRequestWhileJoined|testIsNotStartedAfterTheEnd'; fi
+            if [ "$where" = producer ]; then filter='testEndsTheProcess|testCatchesTheAbortOfItsRequestAsAProducer|testConsumes'; fi
             COUNIT_END_PROCESS_IN=$where ./counit -c phpunit.xml.dist --filter "$filter" tests/regression/EndProcessTest.php > /tmp/end.log 2> /tmp/end.err || rc=$?
             elapsed=$((SECONDS - start))
             cat /tmp/end.log /tmp/end.err
@@ -1694,7 +1707,7 @@ jobs:
             if grep -qE '^(OK|Tests: )' /tmp/end.log; then exit 1; fi
             if grep -qF -e 'ExitException' -e 'An error occurred inside PHPUnit' -e 'counit notice:' /tmp/end.log /tmp/end.err; then exit 1; fi
             if [ "$where" != nested ] || [ "$swoole" -eq 0 ]; then grep -qF 'printed before the end' /tmp/end.log; fi
-            if [ "$where" = first ] && grep -qF 'a test was started after the end' /tmp/end.err; then exit 1; fi
+            if { [ "$where" = first ] || [ "$where" = joined ] || [ "$where" = producer ]; } && grep -qF 'a test was started after the end' /tmp/end.err; then exit 1; fi
             if [ "$where" = message ]; then grep -qF 'a message instead of a status' /tmp/end.log; fi
             if [ "$swoole" -eq 0 ] || [ "$where" = setUp ] || [ "$where" = first ]; then
               grep -qF 'Premature end of PHP process when running Deminy\Counit\Tests\EndProcessTest::test' /tmp/end.log
@@ -1712,8 +1725,18 @@ jobs:
             if [ "$swoole" -eq 1 ]; then
               test "$elapsed" -lt 12
               if grep -qF 'a suspended test was resumed' /tmp/end.err; then exit 1; fi
-              # Nothing of Swoole's own at shutdown: no deadlock report, no channel warning.
-              if grep -qiE 'deadlock|WARNING|Fatal error: Uncaught' /tmp/end.err; then exit 1; fi
+              # Nothing of Swoole's own at shutdown: no deadlock report, no channel warning, no
+              # failed assertion.
+              if grep -qiE 'deadlock|WARNING|Fatal error: Uncaught|Assertion failed' /tmp/end.err; then exit 1; fi
+              # The request is one of Swoole's own curl hook (not of its emulation of curl,
+              # which a build without --enable-swoole-curl falls back to).
+              if [ "$where" = request ] && php -r 'exit(defined("SWOOLE_HOOK_NATIVE_CURL") && function_exists("curl_init") && version_compare(SWOOLE_VERSION, "6.3.0", ">=") ? 0 : 1);'; then
+                grep -qF 'the test that waited for a request was aborted' /tmp/end.err
+                grep -qF 'the request of its finally block was aborted' /tmp/end.err
+                test "$(grep -cF 'a callable of the group was aborted' /tmp/end.err)" -eq 2
+                grep -qF 'the cleanup that waited for a request was aborted' /tmp/end.err
+                if grep -qF 'a cleanup ran after the end' /tmp/end.err; then exit 1; fi
+              fi
             fi
           done
 

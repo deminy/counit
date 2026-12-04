@@ -226,6 +226,10 @@ class Counit
                         }
                     }
                 } catch (\Throwable $e) {
+                    // The process is ending, and this coroutine was taken out of the call it
+                    // waited in for that: it is parked. See Helper::endProcess().
+                    Helper::parkIfEnding();
+
                     // A second SIGINT ends the run right here; see Signals.
                     Signals::honorExit($e);
 
@@ -247,6 +251,9 @@ class Counit
                         $caught = $e;
                     }
                 } finally {
+                    // Also for a body that caught what it was aborted with and returned.
+                    Helper::parkIfEnding();
+
                     $cleanupThrew = false;
 
                     try {
@@ -752,9 +759,15 @@ class Counit
             try {
                 $result = $callable();
             } catch (\Throwable $e) {
+                // The process is ending; see create().
+                Helper::parkIfEnding();
                 Signals::honorExit($e);
                 $thrown = $e;
             } finally {
+                // See create(). The push below would resume PHPUnit, which waits for this
+                // coroutine and would go on with the next test.
+                Helper::parkIfEnding();
+
                 try {
                     self::runDeferred(self::currentCoroutineId());
                 } catch (\Throwable $e) {
@@ -1158,6 +1171,10 @@ class Counit
                 try {
                     $cleanup();
                 } catch (\Throwable $e) {
+                    // The process is ending, and a cleanup was taken out of a request for
+                    // that; see Helper::endProcess().
+                    Helper::parkIfEnding();
+
                     if ($firstFailure === null) {
                         $firstFailure = $e;
                     }

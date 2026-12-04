@@ -260,10 +260,16 @@ final class CoroutineGroup
                 try {
                     $callable();
                 } catch (\Throwable $e) {
+                    // The process is ending, and this callable was taken out of a request for
+                    // that: it is parked, and the test that waits for it is not resumed. See
+                    // Helper::endProcess().
+                    Helper::parkIfEnding();
+
                     if ($thrown === null) {
                         $thrown = $e;
                     }
                 } finally {
+                    Helper::parkIfEnding();
                     Diagnostics::coroutineFinished();
                     $waitGroup->done();
                 }

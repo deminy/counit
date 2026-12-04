@@ -8,6 +8,9 @@ use Swoole\Coroutine;
 
 class Helper
 {
+    /** How often abortCurlWaits() looks for a coroutine that waits in a curl request again. */
+    private const ABORT_PASSES = 8;
+
     protected static string $prefix = '';
 
     protected static int $counter = 0;
@@ -24,6 +27,9 @@ class Helper
 
     /** The status of the exit() that ended the run from inside a coroutine; null while there was none. */
     private static ?int $exitStatus = null;
+
+    /** Whether abortCurlWaits() has run: once per process. */
+    private static bool $curlWaitsAborted = false;
 
     /**
      * Check to see if running unit tests using counit, with the Swoole extension enabled.
@@ -102,8 +108,9 @@ class Helper
      * process, but it can end the scheduler: Event::exit() makes Swoole\Coroutine\run() return
      * to the `counit` script as soon as this coroutine yields, with every coroutine left
      * suspended where it is -- no finally block and no Counit::defer() cleanup of theirs runs, as
-     * none runs after exit() in blocking mode -- and the script, outside any coroutine, where
-     * exit() is not intercepted, exits with pendingExitStatus(). The output buffers of the
+     * none runs after exit() in blocking mode (one exception: abortCurlWaits()) -- and the
+     * script, outside any coroutine, where exit() is not intercepted, exits with
+     * pendingExitStatus(). The output buffers of the
      * calling coroutine are printed first, as exit() flushes them; Swoole keeps a buffer stack
      * per coroutine, and those of the other coroutines are lost with them. (Checked on Swoole
      * 5.1 to 6.3. Event::defer() and Timer::after() are no way out: their callbacks run in a
@@ -137,6 +144,8 @@ class Helper
         }
         fwrite(STDOUT, $buffered);
 
+        self::abortCurlWaits();
+
         // The coroutines that stay suspended are no deadlock to report, and the channels they
         // wait on no misuse to warn about.
         // Event::exit() is deferred into the event loop, as it only stops a loop that runs: the
@@ -165,6 +174,24 @@ class Helper
     {
         if (self::$exitStatus !== null && self::isCoroutineFriendly()) {
             self::endProcess(self::$exitStatus);
+        }
+    }
+
+    /**
+     * Suspends the calling coroutine for good when the process is ending: called where a
+     * coroutine that endProcess() took out of its wait arrives in counit's code again -- with
+     * the exception it was aborted with, or by returning, when its body caught that. Nothing of
+     * the run may follow: its verdict is not filed, its cleanups do not run, and above all the
+     * coroutine that waits for it is not resumed -- that is PHPUnit's for a joined test, which
+     * would go on with the next test. Nothing of it is printed: it is not the coroutine that
+     * ended the process. A no-op (one comparison) in a run that is not ending.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function parkIfEnding(): void
+    {
+        while (self::$exitStatus !== null && self::isCoroutineFriendly()) {
+            Coroutine::yield();
         }
     }
 
@@ -408,6 +435,87 @@ class Helper
             $prefix = uniqid('test-key-') . '-' . getmypid() . '-';
         }
         self::$prefix = $prefix;
+    }
+
+    /**
+     * Takes the test coroutines that wait in a hooked curl call out of it before the process
+     * ends. Swoole 6.3 requires that no coroutine waits on a curl handle when the handle is
+     * freed, and PHP frees every object at shutdown: `assert(!co)` in the extension's
+     * php_swoole_curl.h. PHP 8.5 no longer defines NDEBUG for release builds, so there the
+     * assertion is compiled in and aborts the process (SIGABRT, exit code 134) after the
+     * shutdown functions have run -- whatever ends the process, a fatal error included. (Seen
+     * with Swoole 6.3.0 on PHP 8.5.13; the same extension on PHP 8.4 and Swoole 6.2 on PHP 8.5
+     * exit cleanly.) On PHP 8.4 and older nothing is known to go wrong; the coroutines are
+     * aborted there all the same, so that one behavior comes with a Swoole series and not with
+     * a PHP version, and CI -- which has no job with Swoole on PHP 8.5 -- sees it.
+     *
+     * The coroutine is aborted as Signals aborts a test that exceeded its time limit: cancelled
+     * with an exception at the curl call, so its finally blocks and after-test hooks run and the
+     * rest of its body does not; counit then parks it where the exception -- or a body that
+     * caught it -- arrives in its code again (parkIfEnding()). What the aborted coroutine does
+     * next can be another request, in a finally block or a tearDown(): the coroutines are
+     * scanned again until none waits in one, ABORT_PASSES times at most.
+     * Only coroutines counit started (Counit::create(), CoroutineGroup::run()) are aborted, as
+     * only there the exception is known to be caught: uncaught in a coroutine, it is a fatal
+     * error. A coroutine a test started itself and the coroutine PHPUnit runs on (a setUp() or a
+     * test of the manual approach outside Counit::create() that waits for a request) are left
+     * where they are, and so is a test that answers every failed request with another one: the
+     * abort remains for those.
+     *
+     * A wait is recognized by the function the coroutine is suspended in: every function of
+     * ext-curl that Swoole hooks is a global function named curl_*, and no function of user
+     * code can be the innermost frame of a suspended coroutine.
+     *
+     * Rejected alternatives: cancelling without an exception lets the rest of the body run with
+     * a failed request; switching the curl hook off does not reach a request in flight; and
+     * nothing in PHP ends a process with a given status without freeing its objects.
+     */
+    private static function abortCurlWaits(): void
+    {
+        if (self::$curlWaitsAborted || version_compare((string) phpversion('swoole'), '6.3.0', '<')) {
+            return;
+        }
+
+        self::$curlWaitsAborted = true;
+
+        $current = Coroutine::getCid();
+
+        for ($pass = 0; $pass < self::ABORT_PASSES; $pass++) {
+            $aborted = false;
+
+            // Cancelling resumes the coroutine at once, which can end it and others: the list
+            // is copied first and every entry is checked again.
+            $cids = Coroutine::list();
+
+            foreach ($cids instanceof \Traversable ? iterator_to_array($cids, false) : [] as $cid) {
+                if (!is_int($cid) || $cid === $current || !Coroutine::exists($cid)) {
+                    continue;
+                }
+
+                $trace = Coroutine::getBackTrace($cid, DEBUG_BACKTRACE_IGNORE_ARGS);
+                $frame = is_array($trace) ? ($trace[0] ?? null) : null;
+
+                if (!is_array($trace)
+                    || !is_array($frame)
+                    || isset($frame['class'])
+                    || !is_string($frame['function'] ?? null)
+                    || !str_starts_with($frame['function'], 'curl_')
+                    || array_intersect([Counit::class, CoroutineGroup::class], array_column($trace, 'class')) === []) {
+                    continue;
+                }
+
+                try {
+                    // The stubs PHPStan reads predate the second parameter, added in Swoole 6.1.
+                    $aborted = Coroutine::cancel($cid, true) || $aborted; // @phpstan-ignore arguments.count
+                } catch (\Throwable) {
+                    // Whatever the aborted coroutine let through must not keep the process alive.
+                }
+            }
+
+            if (!$aborted) {
+                break;
+            }
+        }
     }
 
     private static function announceUnroutableInvocation(): void
