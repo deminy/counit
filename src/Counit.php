@@ -198,11 +198,22 @@ class Counit
                 Attribution::coroutineStarted($testId);
                 Diagnostics::coroutineStarted($caller);
                 HandlerIsolation::sliceStarted();
-                $obHandle = OutputCapture::start();
+                $obHandle  = OutputCapture::start();
+                $bodyThrew = false;
 
                 try {
                     $callable();
+
+                    // The mocks of a test that is not joined are verified once the last of its
+                    // coroutines has finished; see MockExpectations. A no-op for an
+                    // automatic-approach test, which has verified them before its after-test
+                    // hooks (see TestCase::invokeTestMethod()).
+                    if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
+                        MockExpectations::verifyDeferred($caller);
+                    }
                 } catch (\Throwable $e) {
+                    $bodyThrew = true;
+
                     // PHPStan sees only the value $alreadyReturned holds when the closure is
                     // created; it is flipped to true (by reference) below, before a coroutine
                     // that yielded resumes and can reach this catch block.
@@ -219,6 +230,7 @@ class Counit
                             self::markAbortedAfterReport($testId);
                         } else {
                             $registeredFailure = self::isRegisteredFailure($caller, $e);
+                            MockExpectations::countViolationAtCallTime($caller, $e);
                             $failed            = $registeredFailure || $e instanceof \AssertionError || $e instanceof AssertionFailedError;
                             if (!$failed) {
                                 $e = self::transformLateError($caller, $e);
@@ -273,6 +285,7 @@ class Counit
                     // A verdict PHPUnit no longer waits for never reaches the test's
                     // onNotSuccessfulTest(); see NotSuccessfulHook.
                     if ($alreadyReturned && !$joining && $caller instanceof TestCase) { // @phpstan-ignore booleanAnd.leftAlwaysFalse, booleanAnd.alwaysFalse, booleanNot.alwaysTrue
+                        MockExpectations::coroutineFinished($caller, $bodyThrew);
                         NotSuccessfulHook::invoke($caller);
                     }
 
@@ -435,6 +448,12 @@ class Counit
                 }
 
                 return 0;
+            }
+
+            // PHPUnit verifies the test's mocks next, while the body is still in flight: they are
+            // taken out of its sight, and verified when the body has finished.
+            if (!$finished && $caller instanceof TestCase) {
+                MockExpectations::deferVerification($caller);
             }
 
             // The body ran to completion without ever yielding: its output was captured but not

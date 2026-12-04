@@ -349,6 +349,13 @@ class TestCase extends BaseTestCase
                     // synchronously; after a yield it is reported once the run has drained
                     // (see LateFailures).
                     $this->invokeTestMethodWithCleanups($methodName, $testArguments);
+
+                    // PHPUnit verifies a test's mocks between its body and its after-test hooks;
+                    // so does the verification counit deferred at the first yield. Not for a
+                    // joined test, whose mocks PHPUnit verifies itself. See MockExpectations.
+                    if ($createReturned && !$useNativeAfterHooks) { // @phpstan-ignore booleanAnd.leftAlwaysFalse
+                        MockExpectations::verifyDeferred($this);
+                    }
                 } catch (\Throwable $t) {
                     $bodyThrowable = $t;
 

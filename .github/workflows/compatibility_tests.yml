@@ -926,8 +926,7 @@ jobs:
         # (see MockExpectations), so PHPUnit verifies the truly finished body and classifies
         # natively in both directions. Stubs and mocks without a count rule are never verified
         # by PHPUnit and are not joined. The expected output is identical with and without
-        # Swoole, except the final, documented residual: a mock created only after the first
-        # yield is invisible at the join decision and stays unverified.
+        # Swoole.
         run: |
           for target in MockExpectationTest MockSetUpTest MockExpectationManualTest MockStubTest MockPostConditionInterplayTest; do
             rc=0
@@ -962,19 +961,66 @@ jobs:
               MockNeverViolatedTest) grep -qE 'was not expected to be called, actually called 1 time|was not expected to be called\.' /tmp/mock-fail.log ;;
             esac
           done
-          # Documented residual: a mock created only after the first yield is never verified
-          # under Swoole (blocking mode fails the test).
+          # An expectation that only comes into being after the first yield (a mock created
+          # there, or one that gets its first expects() rule there) cannot join the test. The
+          # verification of a test that is not joined is moved to the end of its body instead,
+          # so a violated expectation fails the test, a satisfied one counts its assertion, and
+          # the "no expectations were configured" notice is PHPUnit's verdict on the finished
+          # mock (none for a body that failed).
           rc=0
-          ./counit -c phpunit.xml.dist tests/regression/MockLateCreationTest.php > /tmp/mock-late.log 2>&1 || rc=$?
-          cat /tmp/mock-late.log
-          if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then
-            test "$rc" -eq 0
-            grep -qF 'OK (1 test, 1 assertion)' /tmp/mock-late.log
-          else
+          ./counit -c phpunit.xml.dist tests/regression/MockLateExpectationTest.php > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
+          cat /tmp/mock-late.log /tmp/mock-late.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 7, Assertions: 12, Failures: 4, PHPUnit Notices: 1.' /tmp/mock-late.log
+          test "$(grep -cE 'was expected to be invoked once but was never invoked|was expected to be called 1 time, actually called 0 times' /tmp/mock-late.log)" -eq 2
+          grep -qE 'was not expected to be called, actually called 1 time|was not expected to be called\.' /tmp/mock-late.log
+          if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/MockLateExpectationManualTest.php > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
+          cat /tmp/mock-late.log /tmp/mock-late.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 3, Assertions: 6, Failures: 2.' /tmp/mock-late.log
+          if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          # The deferred verification waits for the last coroutine of a test (a nested
+          # Counit::create() call, or several calls in a manual-approach test) and runs once:
+          # verifying when the first one ended failed an expectation another one was still to
+          # satisfy, and a mock created in tearDown() is not verified, as under PHPUnit.
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/MockLateCoroutinesTest.php > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
+          cat /tmp/mock-late.log /tmp/mock-late.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 4, Assertions: 7, Failures: 1.' /tmp/mock-late.log
+          grep -qE '^1\) .*::testMockRegisteredBeforeNestedCoroutineNeverInvoked$' /tmp/mock-late.log
+          if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          rc=0
+          ./counit -c phpunit.xml.dist tests/regression/MockLateCoroutinesManualTest.php > /tmp/mock-late.log 2> /tmp/mock-late.err || rc=$?
+          cat /tmp/mock-late.log /tmp/mock-late.err
+          test "$rc" -eq 1
+          grep -qF 'Tests: 3, Assertions: 6, Failures: 2.' /tmp/mock-late.log
+          if grep -qF 'testFirstCoroutineEndsBeforeSecondSatisfiesLateMock' /tmp/mock-late.log; then exit 1; fi
+          grep -qE 'was not expected to be called, actually called 1 time|was not expected to be called\.' /tmp/mock-late.log
+          if grep -qF 'counit notice:' /tmp/mock-late.err; then exit 1; fi
+          # The sealed-mock check (requireSealedMockObjects) is part of the same verification:
+          # a mock sealed only after the first yield is not reported, one created after it is.
+          if php -r 'require "vendor/autoload.php"; exit(method_exists(PHPUnit\Framework\MockObject\InvocationHandler::class, "seal") ? 0 : 1);'; then
+            rc=0
+            ./counit -c tests/regression/support/require-sealed-mock-objects.xml tests/regression/MockSealedTest.php > /tmp/mock-sealed.log 2> /tmp/mock-sealed.err || rc=$?
+            cat /tmp/mock-sealed.log /tmp/mock-sealed.err
             test "$rc" -eq 1
-            grep -qF 'Tests: 1, Assertions: 2, Failures: 1.' /tmp/mock-late.log
-            grep -qE 'was expected to be invoked once but was never invoked|was expected to be called 1 time, actually called 0 times' /tmp/mock-late.log
+            grep -qF 'Tests: 7, Assertions: 13, Failures: 1, PHPUnit Notices: 1, Risky: 3.' /tmp/mock-sealed.log
+            test "$(grep -cF 'has not been sealed' /tmp/mock-sealed.log)" -eq 3
+            if grep -qE 'testSealedAfterYield$' /tmp/mock-sealed.log; then exit 1; fi
+            if grep -qF 'counit notice:' /tmp/mock-sealed.err; then exit 1; fi
           fi
+          # Fail-soft: a mock registry counit cannot read is announced, not silently ignored.
+          php -r 'require "vendor/autoload.php";
+            $class = new ReflectionClass(Deminy\Counit\MockExpectations::class);
+            $class->setStaticPropertyValue("available", true);
+            $class->setStaticPropertyValue("registryProperty", null);
+            $class->setStaticPropertyValue("property", new ReflectionProperty(Exception::class, "message"));
+            $test = new class("test") extends PHPUnit\Framework\TestCase {};
+            exit(Deminy\Counit\MockExpectations::isVerifiableFor($test) ? 1 : 0);' 2> /tmp/mock-notice.err
+          test "$(grep -cF "counit notice: could not inspect PHPUnit's mock-object registry" /tmp/mock-notice.err)" -eq 1
 
       - name: Test Post-Yield Diagnostics
         # PHPUnit's converting error handler is disabled the moment the test-method invocation
