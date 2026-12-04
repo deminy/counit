@@ -20,8 +20,15 @@ use Swoole\Coroutine;
  * Test\PreparationStarted and Test\Finished events, and the return from Coroutine::create(). The
  * attribution is exact when every resume of every coroutine happens at such a point; a yield
  * counit cannot observe (hooked network IO, a fully-qualified \sleep() call, a test class in the
- * global namespace) makes the owning test's own number an undercount -- but never inflates
- * another test's, because a segment with no declared owner is attributed to nobody.
+ * global namespace) makes the owning test's own number an undercount, and the test is remembered
+ * as unattributed (see $unattributed). A yield of that kind leaves the test's claim on the counter
+ * behind while other coroutines run: when one of them reaches an observation point, the claim is
+ * found stale and the segment is attributed to nobody (dropStaleClaim()). What a coroutine asserts
+ * between two unobservable yields of its own, while the claim of another test is stale and
+ * before anything reaches an observation point, cannot be told apart from that test's assertions
+ * and inflates its number -- so a number above zero is proof of an assertion of the test's own
+ * only when none of the segments it stems from was open while another coroutine ran a slice
+ * counit did not see the whole of (see closeSlice() and inflatableFor()).
  *
  * Disabled -- with Counit::correctedAssertionCountFor() falling back to the credit/late
  * arithmetic -- when Swoole's preemptive scheduler is turned on: it switches coroutines without a
@@ -82,6 +89,38 @@ final class Attribution
     /** The static counter's value at the last observation point. */
     private static int $mark = 0;
 
+    /** The coroutine that claimed the counter for $current (-1: nobody holds it). */
+    private static int $holder = -1;
+
+    /** The coroutine PHPUnit runs on, as seen when it last started a test (-1: not seen yet). */
+    private static int $mainCid = -1;
+
+    /** The number of observation points passed so far, by any coroutine. */
+    private static int $points = 0;
+
+    /**
+     * Per coroutine that is running a slice: the value of $points when the slice began (at an
+     * observation point of that coroutine). See closeSlice().
+     *
+     * @var array<int, int>
+     */
+    private static array $sliceStart = [];
+
+    /**
+     * The segments that attributed assertions to a test: the value of $points when the segment
+     * was closed, and its owner.
+     *
+     * @var list<array{0: int, 1: string}>
+     */
+    private static array $creditedSegments = [];
+
+    /**
+     * Tests with a number that may include another test's assertions; see closeSlice().
+     *
+     * @var array<string, true>
+     */
+    private static array $inflatable = [];
+
     /**
      * Tests whose coroutine was observed executing code it did not hold the counter for -- i.e.
      * it was resumed at a point counit cannot observe (hooked network IO, a fully-qualified
@@ -108,15 +147,31 @@ final class Attribution
             return;
         }
 
+        // The creator's slice ends here: the observation points of the new coroutine are not
+        // a sign of a yield of the creator's. It starts a new one in resumed().
+        $creator = Coroutine::getPcid();
+        if (is_int($creator)) {
+            self::closeSlice($creator);
+        }
+
         if ($testId !== null) {
             $cid = self::currentCoroutineId();
             if ($cid > 0) {
                 self::$cidOwner[$cid] = $testId;
             }
             self::$observedCoroutines[$testId] = true;
+
+            // The creator hands the counter over; it must hold it for this test. When it does
+            // not, it was resumed at a point counit cannot observe (a setUp() that waits on
+            // hooked IO, say) and what it asserted for the test since then was not attributed.
+            if (self::$current !== $testId || self::$holder !== $creator) {
+                self::$unattributed[$testId] = true;
+                self::dropStaleClaim(is_int($creator) ? $creator : -1);
+            }
         }
 
         self::switchTo($testId);
+        self::$sliceStart[self::currentCoroutineId()] = self::$points;
     }
 
     /**
@@ -129,6 +184,7 @@ final class Attribution
             return;
         }
 
+        self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
         self::switchTo(null);
         unset(self::$cidOwner[self::currentCoroutineId()]);
@@ -150,6 +206,7 @@ final class Attribution
             return;
         }
 
+        self::closeSlice(self::currentCoroutineId());
         self::verifyHeldCounter();
         self::switchTo(null);
     }
@@ -180,8 +237,14 @@ final class Attribution
         return isset(self::$unattributed[$testId]);
     }
 
-    /** The current coroutine has just been resumed: re-claim the counter for its owner. */
-    public static function resumed(): void
+    /**
+     * The current coroutine has just been resumed: re-claim the counter for its owner.
+     *
+     * @param bool $fromChild the coroutine did not yield: it runs again because a coroutine it
+     *                        created has yielded or finished. Whatever claim that child left
+     *                        behind is taken over, not stale.
+     */
+    public static function resumed(bool $fromChild = false): void
     {
         // Symmetric with the push in suspended() above, and before the enabled check for the same
         // reason: the two must always come in pairs. See Diagnostics.
@@ -191,7 +254,12 @@ final class Attribution
             return;
         }
 
+        if (!$fromChild) {
+            self::dropStaleClaim(self::currentCoroutineId());
+        }
+
         self::switchTo(self::$cidOwner[self::currentCoroutineId()] ?? self::$mainOwner);
+        self::$sliceStart[self::currentCoroutineId()] = self::$points;
         // After the counter switch re-established the ownership state sliceIsTrustworthy()
         // reads: put the resuming coroutine's own handlers back on the shared stacks. See
         // HandlerIsolation.
@@ -226,8 +294,15 @@ final class Attribution
             return;
         }
 
+        self::$mainCid = self::currentCoroutineId();
+        // What PHPUnit's coroutine ran since the last test (a class-level hook, say) is a slice
+        // like any other: see testFinished().
+        self::closeSlice(self::$mainCid);
+        self::dropStaleClaim(self::$mainCid);
+
         self::$mainOwner = $testId;
         self::switchTo($testId);
+        self::$sliceStart[self::$mainCid] = self::$points;
     }
 
     /**
@@ -240,8 +315,13 @@ final class Attribution
             return;
         }
 
+        // PHPUnit's coroutine must still hold the counter for the test: see verifyHeldCounter().
+        self::closeSlice(self::currentCoroutineId());
+        self::verifyHeldCounter();
         self::switchTo(null);
         self::$mainOwner = null;
+
+        self::$sliceStart[self::currentCoroutineId()] = self::$points;
 
         self::$harvested[$testId] = Assert::getCount();
     }
@@ -250,7 +330,19 @@ final class Attribution
     public static function counterReset(): void
     {
         self::$current = null;
+        self::$holder  = -1;
         self::$mark    = 0;
+    }
+
+    /**
+     * Whether the test's number may include assertions of another test: one of the segments
+     * that attributed assertions to it was closed while another coroutine ran a slice counit
+     * did not see the whole of (see closeSlice()). A number above zero then does not prove
+     * that the test asserted anything itself.
+     */
+    public static function inflatableFor(string $testId): bool
+    {
+        return isset(self::$inflatable[$testId]);
     }
 
     public static function ownFor(string $testId): int
@@ -356,11 +448,61 @@ final class Attribution
      */
     private static function verifyHeldCounter(): void
     {
-        $owner = self::$cidOwner[self::currentCoroutineId()] ?? null;
+        $cid   = self::currentCoroutineId();
+        $owner = self::$cidOwner[$cid] ?? ($cid === self::$mainCid ? self::$mainOwner : null);
 
-        if ($owner !== null && self::$current !== $owner) {
+        if ($owner !== null && (self::$current !== $owner || self::$holder !== $cid)) {
             self::$unattributed[$owner] = true;
         }
+
+        self::dropStaleClaim($cid);
+    }
+
+    /**
+     * The coroutine $cid arrives at an observation point: the slice it has been running since
+     * its last one ends. If other coroutines passed observation points meanwhile, it has
+     * yielded at a point counit cannot observe, and what it asserted after each such resume
+     * went to whichever test held the counter then. Nothing tells which, so every test a
+     * segment attributed assertions to during the slice is remembered as inflatable. (A
+     * segment still open now belongs to a stale claim, and is dropped by dropStaleClaim().)
+     */
+    private static function closeSlice(int $cid): void
+    {
+        $start = self::$sliceStart[$cid] ?? null;
+        unset(self::$sliceStart[$cid]);
+
+        if ($start === null || $start === self::$points) {
+            return;
+        }
+
+        for ($i = count(self::$creditedSegments) - 1; $i >= 0 && self::$creditedSegments[$i][0] > $start; $i--) {
+            self::$inflatable[self::$creditedSegments[$i][1]] = true;
+        }
+    }
+
+    /**
+     * Called at an observation point of the coroutine $cid, before it claims or releases the
+     * counter. If another coroutine still holds the counter, that coroutine has yielded at a
+     * point counit cannot observe: its test is remembered as unattributed, and the increments
+     * since its claim -- its own up to that yield, then those of whatever ran afterwards --
+     * are attributed to nobody. They still count as foreign to the test PHPUnit is running.
+     */
+    private static function dropStaleClaim(int $cid): void
+    {
+        if (self::$current === null || self::$holder === $cid) {
+            return;
+        }
+
+        self::$unattributed[self::$current] = true;
+
+        $now = Assert::getCount();
+        if (self::$mainOwner !== null && self::$mainOwner !== self::$current) {
+            self::$foreign[self::$mainOwner] = (self::$foreign[self::$mainOwner] ?? 0) + max(0, $now - self::$mark);
+        }
+
+        self::$mark    = $now;
+        self::$current = null;
+        self::$holder  = -1;
     }
 
     /**
@@ -379,14 +521,19 @@ final class Attribution
             // braces -- but a negative delta must never shrink an owner's tally.
             $delta                     = max(0, $now - self::$mark);
             self::$own[self::$current] = (self::$own[self::$current] ?? 0) + $delta;
+            if ($delta > 0) {
+                self::$creditedSegments[] = [self::$points + 1, self::$current];
+            }
 
             if (self::$mainOwner !== null && self::$mainOwner !== self::$current) {
                 self::$foreign[self::$mainOwner] = (self::$foreign[self::$mainOwner] ?? 0) + $delta;
             }
         }
 
+        self::$points++;
         self::$mark    = $now;
         self::$current = $owner;
+        self::$holder  = $owner === null ? -1 : self::currentCoroutineId();
     }
 
     /**

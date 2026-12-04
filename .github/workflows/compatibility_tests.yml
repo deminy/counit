@@ -690,6 +690,54 @@ jobs:
             grep -qF 'This test did not perform any assertions' /tmp/useless.log
           fi
 
+      - name: Test Assertion-Count Risky Checks Across Tests
+        # Assertions one test performs while another one waits must not change the other
+        # test's verdict. Under Swoole three false risky verdicts used to be reported for these
+        # fixtures (`Tests: 9, Assertions: 7, Risky: 3.`, exit code 1 with --fail-on-risky): a
+        # declared-none test was charged with the assertion another test made between two
+        # yields counit cannot observe; a test that asserts in setUp() after such a wait was
+        # reported for performing no assertions; and PHPUnit's own "is not expected to perform
+        # assertions" verdict stood for a declared-none test in whose counting window (a
+        # setUp() that sleeps, a joined producer) only other tests asserted. Identical with and
+        # without Swoole.
+        run: |
+          for target in UselessTestForeignTest UselessTestForeignManualTest; do
+            case "$target" in
+              UselessTestForeignTest)       plain='OK (9 tests, 7 assertions)' ;;
+              UselessTestForeignManualTest) plain='OK (4 tests, 3 assertions)' ;;
+            esac
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky "tests/regression/${target}.php" > /tmp/foreign.log 2> /tmp/foreign.err || rc=$?
+            cat /tmp/foreign.log /tmp/foreign.err
+            test "$rc" -eq 0
+            grep -qF "$plain" /tmp/foreign.log
+            if grep -qF 'counit notice:' /tmp/foreign.err; then exit 1; fi
+            # The first verdict on its own: in the whole class a later test happens to make
+            # the charged test unprovable, which hides it.
+            rc=0
+            ./counit -c phpunit.xml.dist --fail-on-risky --filter 'testAssertsBetweenUnobservableYields|testDeclaresNoneAndWaits' "tests/regression/${target}.php" > /tmp/foreign.log 2>&1 || rc=$?
+            cat /tmp/foreign.log
+            test "$rc" -eq 0
+            grep -qF 'OK (2 tests, 1 assertion)' /tmp/foreign.log
+          done
+          # A withdrawn verdict leaves no risky row in the TestDox output and no entry in the
+          # result cache / test-run history (only its R in the progress line stays).
+          rm -rf /tmp/foreign-cache
+          ./counit -c phpunit.xml.dist --testdox --cache-result --cache-directory /tmp/foreign-cache tests/regression/UselessTestForeignTest.php > /tmp/foreign.log 2> /tmp/foreign.err
+          cat /tmp/foreign.log /tmp/foreign.err
+          grep -qF '✔ Declares none after set up wait' /tmp/foreign.log
+          grep -qF '✔ Declares none producer' /tmp/foreign.log
+          php -r '$d = json_decode((string) file_get_contents(glob("/tmp/foreign-cache/*")[0]), true); exit(is_array($d) && ($d["defects"] ?? []) === [] ? 0 : 1);'
+          if grep -qF 'counit notice:' /tmp/foreign.err; then exit 1; fi
+          # The other side: a true verdict is not given up because some test of the run waited
+          # at a point counit cannot observe, only when that wait overlaps the assertion.
+          rc=0
+          ./counit -c phpunit.xml.dist --fail-on-risky tests/regression/UselessTestForeignNeighborTest.php > /tmp/foreign.log 2>&1 || rc=$?
+          cat /tmp/foreign.log
+          test "$rc" -eq 1
+          grep -qF 'Tests: 2, Assertions: 2, Risky: 1.' /tmp/foreign.log
+          grep -qF 'This test is not expected to perform assertions but performed 1 assertion' /tmp/foreign.log
+
       - name: Test Failed assert() Statements
         # A failed assert() statement counts as one assertion. Thrown after the first yield it
         # used to go uncounted (`Tests: 4, Assertions: 5, Failures: 3.`, and assertions="1" in

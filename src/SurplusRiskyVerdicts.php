@@ -26,6 +26,10 @@ use PHPUnit\TestRunner\TestResult\Facade as TestResultFacade;
  *   assertion credit can be flagged at its first yield; the automatic approach is credited,
  *   and decided by UselessTests at the end of the run.
  *
+ * A third verdict is withdrawn for another reason: "This test is not expected to perform
+ * assertions but performed N assertions", when all N were performed by other tests while
+ * PHPUnit's coroutine waited inside the test's counting window (see UselessTests).
+ *
  * A test that reaches such an outcome only after its first yield was therefore flagged although
  * blocking mode exempts it: a surplus risky test in the summary and the listing, and a run that
  * `--fail-on-risky` fails for a test that was merely skipped.
@@ -89,7 +93,7 @@ final class SurplusRiskyVerdicts
     {
         self::$verdicts[$testId] = (self::$verdicts[$testId] ?? 0) + 1;
 
-        if ($message === self::COVERAGE_TARGET_MESSAGE || $message === UselessTests::MESSAGE) {
+        if ($message === self::COVERAGE_TARGET_MESSAGE || $message === UselessTests::MESSAGE || str_starts_with($message, UselessTests::UNEXPECTED_MESSAGE_PREFIX)) {
             self::$flagged[$testId][$message] = true;
         }
     }
@@ -165,6 +169,11 @@ final class SurplusRiskyVerdicts
         }
         foreach (UselessTests::lateVerdicts() as $testId) {
             $exempt($testId, self::COVERAGE_TARGET_MESSAGE);
+        }
+        // Not an exemption: a verdict PHPUnit reached for assertions other tests performed
+        // while its coroutine waited inside this test's counting window. See UselessTests.
+        foreach (UselessTests::disprovenVerdicts() as $testId => $message) {
+            $exempt($testId, $message);
         }
 
         return $surplus;

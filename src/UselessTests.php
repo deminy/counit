@@ -25,12 +25,17 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * the extension's ExecutionFinished subscriber returns (the same property the run-total
  * correction relies on).
  *
- * A test is reported only when counit can PROVE its count: its coroutine must never have been
- * resumed at a point counit cannot observe (see Attribution::unattributedFor() -- hooked
- * network/DB IO, a fully-qualified \sleep(), a test class in the global namespace), because such
- * a test's own tally is an undercount by construction and reporting it would be a false
- * accusation -- counit's own CurlTest would be flagged. Everything unprovable stays silent,
- * exactly as before. Also exempted, mirroring TestRunner's own gates: tests PHPUnit already
+ * A test is reported only when counit can PROVE its count: neither its coroutine nor, while
+ * PHPUnit prepared it (setUp(), the before-test hooks), PHPUnit's own may have been resumed at a
+ * point counit cannot observe (see Attribution::unattributedFor() -- hooked network/DB IO, a
+ * fully-qualified \sleep(), a test class in the global namespace), because such a test's own
+ * tally is an undercount by construction and reporting it would be a false accusation --
+ * counit's own CurlTest would be flagged. The mirror verdict needs the opposite proof, that an
+ * assertion is the test's own, and lacks it when another coroutine was resumed that way while
+ * the test's assertions were attributed (see Attribution::inflatableFor()). Everything
+ * unprovable stays silent. The same proof of
+ * a zero count withdraws a mirror verdict PHPUnit reached for other tests' assertions (see
+ * disprovenVerdicts()). Also exempted, mirroring TestRunner's own gates: tests PHPUnit already
  * flagged itself (joined or never-yielding tests -- never report twice), tests that declared
  * they perform no assertions (those get the mirror check instead), and tests that errored,
  * skipped or went incomplete -- natively or only after their report (the deferred
@@ -42,7 +47,7 @@ final class UselessTests
 {
     public const MESSAGE = 'This test did not perform any assertions';
 
-    private const UNEXPECTED_MESSAGE_PREFIX = 'This test is not expected to perform assertions but performed ';
+    public const UNEXPECTED_MESSAGE_PREFIX = 'This test is not expected to perform assertions but performed ';
 
     private static bool $reportUselessTests = true;
 
@@ -65,6 +70,21 @@ final class UselessTests
      * @var array<string, true>
      */
     private static array $aborted = [];
+
+    /**
+     * Per test ID: the "is not expected to perform assertions" verdict PHPUnit reached itself.
+     *
+     * @var array<string, string>
+     */
+    private static array $unexpected = [];
+
+    /**
+     * Per test ID: the message of such a verdict that the deferred pass found to be about
+     * other tests' assertions only. See disprovenVerdicts().
+     *
+     * @var array<string, string>
+     */
+    private static array $disproven = [];
 
     /**
      * IDs of the tests the deferred pass reported for performing no assertions.
@@ -125,6 +145,10 @@ final class UselessTests
         if ($message === self::MESSAGE || str_starts_with($message, self::UNEXPECTED_MESSAGE_PREFIX)) {
             self::$alreadyFlagged[$testId] = true;
         }
+
+        if (str_starts_with($message, self::UNEXPECTED_MESSAGE_PREFIX)) {
+            self::$unexpected[$testId] = $message;
+        }
     }
 
     /**
@@ -153,6 +177,21 @@ final class UselessTests
         }
 
         foreach (self::$tests as $testId => $test) {
+            // PHPUnit counts whatever the static counter gained while the test's window was
+            // open. While PHPUnit's coroutine waits inside that window -- on the test's joined
+            // body, or in a setUp() that sleeps -- the assertions of the tests in flight land
+            // there, and a test that declared it performs none is flagged for them. When the
+            // test's own tally is provably zero, the verdict is withdrawn; see
+            // SurplusRiskyVerdicts.
+            if (isset(self::$unexpected[$testId])
+                && !Attribution::unattributedFor($testId)
+                && Counit::correctedAssertionCountFor($testId) === 0) {
+                self::$disproven[$testId] = self::$unexpected[$testId];
+                // No late verdict follows that would take the test's TestDox row along: have
+                // the row rewritten without the verdict now. See TestDoxCorrector::route().
+                TestDoxCorrector::route($test);
+            }
+
             if (isset(self::$alreadyFlagged[$testId]) || isset(self::$aborted[$testId])) {
                 continue;
             }
@@ -173,7 +212,11 @@ final class UselessTests
             // happened. By the time this runs the coroutine has drained and the declaration is
             // final -- the same reason creditCaller() resolves it only after create() returns.
             if (Counit::declaresNoAssertionsFor($testId)) {
-                if ($count > 0) {
+                // A count above zero can stem from another test: one that was resumed at a
+                // point counit cannot observe while this one waited at such a point. Nothing
+                // tells whether that happened, only that it can have: see
+                // Attribution::inflatableFor().
+                if ($count > 0 && !Attribution::inflatableFor($testId)) {
                     EventFacade::emitter()->testConsideredRisky($test, sprintf(
                         '%s%d assertion%s',
                         self::UNEXPECTED_MESSAGE_PREFIX,
@@ -194,6 +237,27 @@ final class UselessTests
             LateProgress::flush();
             self::$lateVerdicts[] = $testId;
         }
+    }
+
+    /**
+     * Per test ID: the message of an "is not expected to perform assertions" verdict PHPUnit
+     * reached for assertions that were all other tests'. Final once emitDeferred() has run.
+     *
+     * @return array<string, string>
+     */
+    public static function disprovenVerdicts(): array
+    {
+        return self::$disproven;
+    }
+
+    /**
+     * The tests disprovenVerdicts() names; see HistoryCorrector.
+     *
+     * @return list<Test>
+     */
+    public static function disprovenTests(): array
+    {
+        return array_values(array_intersect_key(self::$tests, self::$disproven));
     }
 
     /**

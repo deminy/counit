@@ -28,7 +28,8 @@ use PHPUnit\Framework\TestStatus\TestStatus;
  * times are overwritten from Counit's measured durations first (except, on the PHPUnit releases
  * that do not time a skipped test, for the tests that were skipped), and the
  * prune-vs-plain persist choice mirrors the handler's own flag. A late skip or incomplete of a
- * test whose risky verdict was withdrawn (see SurplusRiskyVerdicts) is recorded as such.
+ * test whose risky verdict was withdrawn (see SurplusRiskyVerdicts) is recorded as such, and the
+ * entry of a passed test whose risky verdict was withdrawn is taken out.
  * Everything is reached through
  * the same dispatcher-subscriber walk JunitXmlCorrector uses and fails soft: on any shape
  * mismatch the file simply stays as PHPUnit wrote it.
@@ -121,6 +122,45 @@ final class HistoryCorrector
                         ? TestStatus::incomplete($deferred['throwable']->getMessage())
                         : TestStatus::skipped($deferred['throwable']->getMessage()));
                 }
+            }
+
+            // A test that passed, and that PHPUnit had found risky for assertions other tests
+            // performed inside its counting window (see UselessTests::disprovenVerdicts()): no
+            // late verdict replaces the withdrawn one, so the entry is taken out. The test-run
+            // history has a method for that; the result cache (PHPUnit 12.5, and 13 before the
+            // history) ignores a passed status and has none, so its list is edited.
+            foreach (UselessTests::disprovenTests() as $test) {
+                if (!SurplusRiskyVerdicts::clearedOfRiskyVerdicts($test->id())) {
+                    continue;
+                }
+                if (!is_callable($getStatus)) {
+                    self::announceUncorrectedHistory();
+
+                    break;
+                }
+
+                $id       = $idFactory($test);
+                $recorded = $getStatus($id);
+                if (!$recorded instanceof TestStatus || !$recorded->isRisky()) {
+                    continue; // A late verdict of more weight took the entry over.
+                }
+
+                $remove = [$store, 'remove'];
+                if (is_callable($remove)) {
+                    $remove($id);
+
+                    continue;
+                }
+
+                $defects = new \ReflectionProperty($store, 'defects');
+                $list    = $defects->getValue($store);
+                if (!is_array($list)) {
+                    self::announceUncorrectedHistory();
+
+                    break;
+                }
+                unset($list[$id->asString()]);
+                $defects->setValue($store, $list);
             }
 
             $reflection = new \ReflectionObject($handler);

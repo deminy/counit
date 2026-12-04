@@ -337,7 +337,7 @@ class Counit
 
             // The calling coroutine is running again (the child finished or yielded): re-claim
             // the assertion counter for whichever test it is running.
-            Attribution::resumed();
+            Attribution::resumed(true);
 
             if ($caught !== null) {
                 // The body threw before ever yielding; whatever it echoed first is already
@@ -692,7 +692,7 @@ class Counit
 
         // Back on the calling coroutine: it is running again because the child finished or
         // yielded. Re-claim the assertion counter, then hand it over for the wait.
-        Attribution::resumed();
+        Attribution::resumed(true);
         Attribution::suspended();
         Signals::join($done, is_int($id) ? $id : -1, $thrown);
         Attribution::resumed();
