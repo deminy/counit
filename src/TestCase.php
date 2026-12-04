@@ -674,6 +674,7 @@ class TestCase extends BaseTestCase
 
         Counit::$deferredFailures[$key] = $thrown;
         LateFailures::markDeferred($eventTest, $key, $thrown);
+        Counit::countFailedAssertStatement($this, $thrown);
     }
 
     /**

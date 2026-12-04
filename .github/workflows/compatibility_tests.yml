@@ -690,6 +690,25 @@ jobs:
             grep -qF 'This test did not perform any assertions' /tmp/useless.log
           fi
 
+      - name: Test Failed assert() Statements
+        # A failed assert() statement counts as one assertion. Thrown after the first yield it
+        # used to go uncounted (`Tests: 4, Assertions: 5, Failures: 3.`, and assertions="1" in
+        # the JUnit report). zend.assertions is switched on for the run: the production
+        # php.ini compiles assert() out.
+        run: |
+          rc=0
+          php -d zend.assertions=1 ./counit -c phpunit.xml.dist --log-junit /tmp/assert-junit.xml tests/regression/FailedAssertStatementTest.php > /tmp/assert.log 2>&1 || rc=$?
+          cat /tmp/assert.log
+          test "$rc" -eq 1
+          grep -qF 'Tests: 4, Assertions: 7, Failures: 3.' /tmp/assert.log
+          grep -q 'testcase name="testFailsAfterYield"[^>]* assertions="2"' /tmp/assert-junit.xml
+          grep -q 'testcase name="testFailsInTearDownAfterYield"[^>]* assertions="2"' /tmp/assert-junit.xml
+          rc=0
+          php -d zend.assertions=1 ./counit -c phpunit.xml.dist tests/regression/FailedAssertStatementManualTest.php > /tmp/assert.log 2>&1 || rc=$?
+          cat /tmp/assert.log
+          test "$rc" -eq 1
+          grep -qF 'Tests: 2, Assertions: 3, Failures: 1.' /tmp/assert.log
+
       - name: Test Surplus Risky Verdicts
         # PHPUnit skips two risky checks for a test that did not pass: "does not define a code
         # coverage target" (requireCoverageMetadata) for a failed, errored, skipped, incomplete

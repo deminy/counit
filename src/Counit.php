@@ -57,6 +57,14 @@ class Counit
     public static array $deferredSkips = [];
 
     /**
+     * IDs of the tests whose failed assert() statement was counted; see
+     * countFailedAssertStatement().
+     *
+     * @var array<string, true>
+     */
+    private static array $failedAssertStatements = [];
+
+    /**
      * Cleanup callbacks registered via defer(), keyed by the ID of the coroutine they were
      * registered in (-1 when not inside a coroutine, e.g. in blocking mode). Each stack is drained
      * -- in reverse registration order -- by create(), right after the wrapped callable finishes.
@@ -250,6 +258,7 @@ class Counit
                                 self::$deferredFailures[$key] = $e;
                                 MockExpectations::countViolationAtCallTime($caller, $e);
                                 LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
+                                self::countFailedAssertStatement($caller, $e);
                             }
                             self::markAbortedAfterReport($testId);
                         } elseif ($caught === null) {
@@ -744,6 +753,32 @@ class Counit
     }
 
     /**
+     * A failed assert() statement counts as one assertion: PHPUnit's TestRunner adds it when the
+     * AssertionError leaves the test. One that is thrown after the first yield never gets
+     * there, so it is counted here, on the test object -- which makes it a late instance count
+     * (see lateAssertionCount()) in the run's total and in the test's JUnit number. Once per
+     * test: of a body and a cleanup that both fail this way, blocking PHPUnit sees one error.
+     * Also called for an after-test hook that fails this way after the body has yielded; see
+     * TestCase::invokeRelocatedAfterTestHooks(), which defers that failure itself.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function countFailedAssertStatement(?object $caller, \Throwable $e): void
+    {
+        if (!$e instanceof \AssertionError || !$caller instanceof TestCase) {
+            return;
+        }
+
+        $testId = $caller->valueObjectForEvents()->id();
+        if (isset(self::$failedAssertStatements[$testId])) {
+            return;
+        }
+        self::$failedAssertStatements[$testId] = true;
+
+        $caller->addToAssertionCount(1);
+    }
+
+    /**
      * Returns $description, made unique against the given deferred map. The description is built
      * from the test's class, method and data-set names, which is not unique across a whole run:
      * under --repeat (or --retry), the same test method runs several times under the same
@@ -813,7 +848,7 @@ class Counit
      * mock verification that follows it threw -- for the end-of-run reports: a skip or an
      * incomplete with LateSkips, anything else with LateFailures.
      */
-    private static function deferBodyThrowable(mixed $caller, ?\PHPUnit\Event\Code\Test $testValueObject, string $description, \Throwable $e): void
+    private static function deferBodyThrowable(?object $caller, ?\PHPUnit\Event\Code\Test $testValueObject, string $description, \Throwable $e): void
     {
         $testId = $testValueObject?->id();
 
@@ -835,6 +870,7 @@ class Counit
         self::$deferredFailures[$key] = $e;
         MockExpectations::countViolationAtCallTime($caller, $e);
         LateFailures::markDeferred($testValueObject, $key, $e, $registeredFailure, !$failed);
+        self::countFailedAssertStatement($caller, $e);
         // An error exempts the test from the "no assertions" check; a failure only as of PHPUnit
         // 12.5.43 / 13.4.6 (see UselessTests::markFailed()).
         if ($failed) {
