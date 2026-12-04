@@ -1804,7 +1804,18 @@ jobs:
         run: |
           swoole=0
           if php -r 'exit(extension_loaded("swoole") ? 0 : 1);'; then swoole=1; fi
+          # Whether Swoole was built with its own curl hook (--enable-swoole-curl); a build from
+          # PECL with default options emulates curl in PHP.
+          native_curl=0
+          case "$(php --ri swoole 2> /dev/null || true)" in *curl-native*) native_curl=1 ;; esac
           for where in setUp first test nested message request joined producer; do
+            # Swoole 5.1 and 6.0 crash at shutdown (a double free, exit code 134) when a coroutine
+            # waits in a request of the emulated curl. Both series are optional, and Swoole 6.1
+            # and newer end with the status given, so the cases with a request are left out there.
+            if [ "$swoole" -eq 1 ] && [ "$native_curl" -eq 0 ] && { [ "$where" = request ] || [ "$where" = joined ] || [ "$where" = producer ]; } \
+              && php -r 'exit(version_compare(SWOOLE_VERSION, "6.1.0", "<") ? 0 : 1);'; then
+              continue
+            fi
             rc=0
             start=$SECONDS
             # "first": the call is made before anything has yielded, when the scheduler's event
@@ -1843,8 +1854,9 @@ jobs:
               # failed assertion.
               if grep -qiE 'deadlock|WARNING|Fatal error: Uncaught|Assertion failed' /tmp/end.err; then exit 1; fi
               # The request is one of Swoole's own curl hook (not of its emulation of curl,
-              # which a build without --enable-swoole-curl falls back to).
-              if [ "$where" = request ] && php -r 'exit(defined("SWOOLE_HOOK_NATIVE_CURL") && function_exists("curl_init") && version_compare(SWOOLE_VERSION, "6.3.0", ">=") ? 0 : 1);'; then
+              # which a build without --enable-swoole-curl falls back to: counit aborts nothing
+              # there, and nothing needs it).
+              if [ "$where" = request ] && [ "$native_curl" -eq 1 ] && php -r 'exit(function_exists("curl_init") && version_compare(SWOOLE_VERSION, "6.3.0", ">=") ? 0 : 1);'; then
                 grep -qF 'the test that waited for a request was aborted' /tmp/end.err
                 grep -qF 'the request of its finally block was aborted' /tmp/end.err
                 test "$(grep -cF 'a callable of the group was aborted' /tmp/end.err)" -eq 2
