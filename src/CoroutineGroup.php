@@ -57,7 +57,10 @@ final class CoroutineGroup
      * callable runs to completion regardless of what its siblings do, and the first Throwable
      * any of them threw -- a failed assertion among them -- is rethrown from here, once
      * everything has finished, exactly as it would be had that callable simply been called
-     * directly in the calling test method instead of scheduled. Swoole does not do this on its
+     * directly in the calling test method instead of scheduled. (Without the Swoole extension the
+     * callables run one after another and the first Throwable ends the group at once: an abort
+     * PHPUnit throws into a callable, such as an exceeded time limit, cannot be told from a
+     * failure there.) Swoole does not do this on its
      * own: an uncaught Throwable does not propagate out of a coroutine to whatever started it,
      * it kills the whole process instead (the same limitation `Counit::create()` guards against
      * for its own spawned coroutines) -- both branches below catch inside each callable's own
