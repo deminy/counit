@@ -177,18 +177,19 @@ class Counit
         // process-isolated test does not bootstrap the extension.
         Helper::hideFramesFromStackTraces();
 
+        $trace  = debug_backtrace();
+        $caller = $trace[1]['object'] ?? null;
+
+        // Validation comes first, with and without Swoole: a misuse fails in both modes, and
+        // before a coroutine is created.
+        if ($count > 0 && !$caller instanceof TestCase) {
+            throw new Exception(sprintf('Method "%s" should be called directly in a test method of a %s object.', __METHOD__, TestCase::class));
+        }
+
         if (Helper::isCoroutineFriendly()) {
             // The first coroutine of the run is the point where an unregistered CounitExtension
             // starts costing correctness; warn once. See CounitExtension::warnIfUnregistered().
             CounitExtension::warnIfUnregistered();
-
-            $trace  = debug_backtrace();
-            $caller = $trace[1]['object'] ?? null;
-
-            // Validation stays ahead of the spawn, so a misuse still fails before a coroutine is created.
-            if ($count > 0 && !$caller instanceof TestCase) {
-                throw new Exception(sprintf('Method "%s" should be called directly in a test method of a %s object.', __METHOD__, TestCase::class));
-            }
 
             $description = $caller instanceof TestCase
                 ? sprintf('%s::%s', $caller::class, $caller->nameWithDataSet())
