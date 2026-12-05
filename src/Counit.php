@@ -196,6 +196,16 @@ class Counit
     {
         Helper::hideFramesFromStackTraces();
 
+        $trace  = debug_backtrace();
+        $caller = $trace[1]['object'] ?? null;
+
+        // Validation comes first, with and without Swoole: a misuse fails in both modes, and
+        // before a coroutine is created. The credit itself is applied only after the spawn (see
+        // below), once it is known whether the body already ran to completion.
+        if ($count > 0 && !$caller instanceof TestCase) {
+            throw new Exception(sprintf('Method "%s" should be called directly in a test method of a %s object.', __METHOD__, TestCase::class));
+        }
+
         if (Helper::isCoroutineFriendly()) {
             // The first coroutine of the run is the point where an unregistered CounitExtension
             // starts costing correctness; warn once. See CounitExtension::warnIfUnregistered().
@@ -204,8 +214,6 @@ class Counit
             self::$lastCreateJoined   = false;
             self::$lastCreateFinished = false;
 
-            $trace  = debug_backtrace();
-            $caller = $trace[1]['object'] ?? null;
             $method = isset($trace[1]['function']) ? (string) $trace[1]['function'] : '';
 
             // A test something @depends on cannot be allowed to merely start its coroutine here:
@@ -257,13 +265,6 @@ class Counit
             $joinForPostConditions = $caller instanceof TestCase
                 && !($caller instanceof \Deminy\Counit\TestCase)
                 && PostConditions::isCustomizedFor(get_class($caller));
-
-            // Validation stays ahead of the spawn, so a misuse still fails before a coroutine is
-            // created; the credit itself is applied only after the spawn (see below), once it is
-            // known whether the body already ran to completion.
-            if ($count > 0 && !$caller instanceof TestCase) {
-                throw new Exception(sprintf('Method "%s" should be called directly in a test method of a %s object.', __METHOD__, TestCase::class));
-            }
 
             $description = $caller instanceof TestCase
                 ? sprintf('%s::%s', get_class($caller), $caller->getName(true))
