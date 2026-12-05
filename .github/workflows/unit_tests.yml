@@ -4,6 +4,9 @@ name: Unit Tests
 # started by master's weekly_0x_tests.yml, through workflow_dispatch.
 on: [ push, pull_request, workflow_dispatch ]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
     runs-on: ubuntu-24.04
