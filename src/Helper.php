@@ -175,7 +175,8 @@ class Helper
         }
         self::$noticesIssued[$reason] = true;
 
-        if (getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
+        // Only a value that is neither empty nor "0" silences: "=0" asks for the notices.
+        if (getenv('COUNIT_SILENCE_TEARDOWN_NOTICE')) {
             return;
         }
 

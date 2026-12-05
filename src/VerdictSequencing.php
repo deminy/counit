@@ -43,11 +43,6 @@ final class VerdictSequencing
     private static $active;
 
     /**
-     * @var bool
-     */
-    private static $noticeIssued = false;
-
-    /**
      * Whether tests must be joined at their first yield because PHPUnit sequences verdicts in
      * this run. Pass the test at hand when one is available; a call without one uses the cached
      * answer, and reports false until any test resolved it.
@@ -106,13 +101,6 @@ final class VerdictSequencing
      */
     private static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: a verdict-sequencing option (--stop-on-*) is active, so every test is joined at its first yield to make each verdict final before PHPUnit\'s next scheduling decision -- the run is serialized (exact blocking semantics, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:verdict-sequencing', 'a verdict-sequencing option (--stop-on-*) is active, so every test is joined at its first yield to make each verdict final before PHPUnit\'s next scheduling decision -- the run is serialized (exact blocking semantics, no concurrency).');
     }
 }

@@ -50,11 +50,6 @@ final class TimeLimit
     private static $enforced;
 
     /**
-     * @var bool
-     */
-    private static $noticeIssued = false;
-
-    /**
      * Whether tests must be joined at their first yield because PHPUnit enforces time limits in
      * this run. Pass the test at hand when one is available; a call without one (e.g. a nested
      * Counit::create() from a helper) uses the cached answer, and reports false until any test
@@ -105,13 +100,6 @@ final class TimeLimit
      */
     private static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: --enforce-time-limit is active, so every test is joined at its first yield to let PHPUnit time and enforce the limit natively -- the run is serialized (PHPUnit\'s timings, PHPUnit\'s speed, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:time-limit', '--enforce-time-limit is active, so every test is joined at its first yield to let PHPUnit time and enforce the limit natively -- the run is serialized (PHPUnit\'s timings, PHPUnit\'s speed, no concurrency).');
     }
 }
