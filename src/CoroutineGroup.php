@@ -240,7 +240,7 @@ final class CoroutineGroup
         $errorReporting = error_reporting();
 
         foreach ($callables as $callable) {
-            Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
+            $cid = Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
                 try {
                     $callable();
@@ -259,6 +259,15 @@ final class CoroutineGroup
                     $waitGroup->done();
                 }
             });
+
+            // The member never ran, so nothing calls done() for it: the others are still waited
+            // for, and the group fails after that.
+            if (!is_int($cid)) {
+                if ($thrown === null) {
+                    $thrown = Exception::coroutineNotCreated();
+                }
+                $waitGroup->done();
+            }
         }
 
         $finished = $waitGroup->wait($timeoutSeconds ?? -1.0);

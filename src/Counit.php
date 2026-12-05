@@ -189,8 +189,8 @@ class Counit
      * @return int return 0 if not running inside a coroutine, or when the callable was joined (run
      *             to completion before returning) because something @depends on the calling test
      *             or because the calling test had an exception expectation registered at the
-     *             body's first yield; otherwise, return the coroutine ID, or -1 when failed
-     *             creating a new coroutine to run the tests
+     *             body's first yield; otherwise, return the coroutine ID
+     * @throws Exception when the coroutine could not be created
      */
     public static function create(callable $callable, int $count = 0): int
     {
@@ -426,6 +426,11 @@ class Counit
             });
             $alreadyReturned = true;
 
+            // Nothing ran: without this the test would be credited and pass.
+            if (!is_int($id)) {
+                throw Exception::coroutineNotCreated();
+            }
+
             // The calling coroutine is running again (the child finished or yielded): re-claim
             // the assertion counter for whichever test it is running. Remember whether the body
             // already ran to completion -- TestCase::runBare() reads this to skip the automatic
@@ -565,7 +570,7 @@ class Counit
                 $capturedOutput = '';
             }
 
-            return ($id !== false) ? $id : -1; // @phpstan-ignore return.type
+            return $id;
         }
 
         $callable();
@@ -585,6 +590,7 @@ class Counit
      * real assertions are counted -- exactly as in blocking mode.
      *
      * @return mixed the callable's return value
+     * @throws Exception when the coroutine could not be created
      */
     public static function createAndJoin(callable $callable)
     {
@@ -635,7 +641,7 @@ class Counit
         // The body starts with its creator's error_reporting() level; see create().
         $errorReporting = error_reporting();
 
-        Coroutine::create(function () use ($callable, $key, $done, &$result, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
+        $id = Coroutine::create(function () use ($callable, $key, $done, &$result, &$thrown, $captureOutput, &$capturedOutput, &$outputLevelDelta, $errorReporting): void {
             error_reporting($errorReporting);
             Attribution::coroutineStarted($key);
             Diagnostics::coroutineStarted();
@@ -659,6 +665,11 @@ class Counit
                 $done->push(true);
             }
         });
+
+        // See create(): nothing ran, and the pop() below would never return.
+        if (!is_int($id)) {
+            throw Exception::coroutineNotCreated();
+        }
 
         // The pop() below blocks the current coroutine until the joined one pushes -- Swoole
         // resumes other pending coroutines in the meantime, so only this one test runs at its
