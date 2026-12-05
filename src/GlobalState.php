@@ -63,8 +63,6 @@ final class GlobalState
 
     private static bool $configBackupStaticProperties = false;
 
-    private static bool $noticeIssued = false;
-
     /**
      * Per Class::method: whether the test is bracketed by any snapshot at all ('any'), and
      * whether static properties are part of it ('statics', which gates the post-restore repair).
@@ -128,14 +126,7 @@ final class GlobalState
      */
     public static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: global-state backup is configured for every test (backupGlobals/backupStaticProperties), so each test first waits for all in-flight tests and then runs joined -- the run is serialized (PHPUnit\'s isolation, PHPUnit\'s speed, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:global-state', 'global-state backup is configured for every test (backupGlobals/backupStaticProperties), so each test first waits for all in-flight tests and then runs joined -- the run is serialized (PHPUnit\'s isolation, PHPUnit\'s speed, no concurrency).');
     }
 
     /**

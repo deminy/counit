@@ -32,8 +32,6 @@ final class CoverageContribution
 {
     private static bool $required = false;
 
-    private static bool $noticeIssued = false;
-
     /**
      * Remembers whether the run requires every test to contribute to code coverage; called from
      * CounitExtension::bootstrap(). PHPUnit sets code coverage up only after the extensions'
@@ -79,13 +77,6 @@ final class CoverageContribution
      */
     private static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: --require-coverage-contribution is active and code coverage is collected, so every test is joined at its first yield to let PHPUnit see the code it covers -- the run is serialized (PHPUnit\'s strictness, PHPUnit\'s speed, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:coverage-contribution', '--require-coverage-contribution is active and code coverage is collected, so every test is joined at its first yield to let PHPUnit see the code it covers -- the run is serialized (PHPUnit\'s strictness, PHPUnit\'s speed, no concurrency).');
     }
 }

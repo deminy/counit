@@ -37,8 +37,6 @@ final class OutputExpectations
 {
     private static bool $disallowTestOutput = false;
 
-    private static bool $noticeIssued = false;
-
     /**
      * The properties holding the expected regular expression(s) and string(s), in that order,
      * each as [holder, property] -- the holder being the TestCase property that holds the object
@@ -76,14 +74,7 @@ final class OutputExpectations
      */
     public static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: --disallow-test-output is active, so every test is joined at its first yield to give PHPUnit the complete output to check -- the run is serialized (PHPUnit\'s strictness, PHPUnit\'s speed, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:output', '--disallow-test-output is active, so every test is joined at its first yield to give PHPUnit the complete output to check -- the run is serialized (PHPUnit\'s strictness, PHPUnit\'s speed, no concurrency).');
     }
 
     /**

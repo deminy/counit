@@ -72,8 +72,6 @@ final class VerdictSequencing
 {
     private static bool $active = false;
 
-    private static bool $noticeIssued = false;
-
     /**
      * Whether the installed PHPUnit can repeat/retry single tests (13.3+); resolved on first use.
      */
@@ -242,13 +240,6 @@ final class VerdictSequencing
      */
     public static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: a verdict-sequencing option (--stop-on-*, --repeat, --retry or --timeout) is active, so every test is joined at its first yield to make each verdict final before PHPUnit\'s next scheduling decision -- the run is serialized (exact blocking semantics, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:verdict-sequencing', 'a verdict-sequencing option (--stop-on-*, --repeat, --retry or --timeout) is active, so every test is joined at its first yield to make each verdict final before PHPUnit\'s next scheduling decision -- the run is serialized (exact blocking semantics, no concurrency).');
     }
 }

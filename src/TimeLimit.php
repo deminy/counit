@@ -39,8 +39,6 @@ final class TimeLimit
 
     private static bool $enforceable = false;
 
-    private static bool $noticeIssued = false;
-
     /**
      * Remembers the run's time-limit configuration; called from CounitExtension::bootstrap() with
      * the same Configuration instance PHPUnit's TestRunner reads. Before this runs, enforcedForRun()
@@ -80,13 +78,6 @@ final class TimeLimit
      */
     public static function announceSerializedRun(): void
     {
-        if (self::$noticeIssued || getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
-            self::$noticeIssued = true;
-
-            return;
-        }
-        self::$noticeIssued = true;
-
-        fwrite(STDERR, 'counit notice: --enforce-time-limit is active, so every test is joined at its first yield to let PHPUnit time and enforce the limit natively -- the run is serialized (PHPUnit\'s timings, PHPUnit\'s speed, no concurrency). Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.' . PHP_EOL);
+        Helper::notice('serialized-run:time-limit', '--enforce-time-limit is active, so every test is joined at its first yield to let PHPUnit time and enforce the limit natively -- the run is serialized (PHPUnit\'s timings, PHPUnit\'s speed, no concurrency).');
     }
 }
