@@ -76,9 +76,22 @@ final class CoroutineGroup
         if (!extension_loaded('swoole')) {
             // No coroutines are possible at all; the closest equivalent is running them one
             // after another, right here -- the same "no Swoole -> plain blocking behavior"
-            // every other counit API falls back to.
+            // every other counit API falls back to. As with Swoole, every callable runs, and the
+            // first Throwable is rethrown after the last one.
+            $thrown = null;
+
             foreach ($callables as $callable) {
-                $callable();
+                try {
+                    $callable();
+                } catch (\Throwable $e) {
+                    if ($thrown === null) {
+                        $thrown = $e;
+                    }
+                }
+            }
+
+            if ($thrown !== null) {
+                throw $thrown;
             }
 
             return;
