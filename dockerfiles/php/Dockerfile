@@ -2,7 +2,7 @@ ARG PHP_VERSION=7.4
 
 FROM php:${PHP_VERSION}-alpine
 
-RUN set -ex \
+RUN set -ex && \
     apk update && \
     apk add --no-cache --virtual .build-deps $PHPIZE_DEPS && \
     pecl update-channels && \
