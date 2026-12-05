@@ -48,7 +48,8 @@ Unlike `Counit::create()`, it never returns before the work is done, so it does 
 assertion-attribution or late-failure/skip machinery: every callable runs to completion regardless of what its
 siblings do, and the first Throwable any of them threw — a failed assertion among them — is rethrown once
 everything has finished, exactly as it would be had that callable simply been called directly in the calling test
-method instead of scheduled.
+method instead of scheduled. Without the Swoole extension the callables run one after another instead, and the
+first Throwable ends the group at once: the remaining callables do not run.
 
 ## Sequential calls to `run()` are independent of each other
 
