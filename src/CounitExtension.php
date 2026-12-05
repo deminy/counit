@@ -45,11 +45,6 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
     private static $registered = false;
 
     /**
-     * @var bool
-     */
-    private static $noticeIssued = false;
-
-    /**
      * Announces -- once, to STDERR -- that this extension is NOT registered, so none of the
      * corrections below are in play: nothing waits for the tests' coroutines, and PHPUnit prints
      * its summary while tests are still sleeping. The failure mode is otherwise entirely silent,
@@ -70,24 +65,15 @@ class CounitExtension implements AfterLastTestHook, BeforeFirstTestHook, BeforeT
      */
     public static function warnIfUnregistered(): void
     {
-        if (self::$registered || self::$noticeIssued) {
-            return;
-        }
-        self::$noticeIssued = true;
-
-        if (getenv('COUNIT_SILENCE_TEARDOWN_NOTICE') !== false) {
+        if (self::$registered) {
             return;
         }
 
-        fwrite(
-            STDERR,
-            sprintf(
-                'counit notice: PHPUnit extension %s is not registered, so nothing waits for the tests\' coroutines: the reported time and assertion totals will be wrong, and a failure/skip a test reaches after its first yield cannot be reported natively. Register it in your phpunit.xml: <extensions><extension class="%s"/></extensions>. Set COUNIT_SILENCE_TEARDOWN_NOTICE=1 to silence this notice.%s',
-                self::class,
-                self::class,
-                PHP_EOL
-            )
-        );
+        Helper::notice('extension-unregistered', sprintf(
+            'PHPUnit extension %s is not registered, so nothing waits for the tests\' coroutines: the reported time and assertion totals will be wrong, and a failure/skip a test reaches after its first yield cannot be reported natively. Register it in your phpunit.xml: <extensions><extension class="%s"/></extensions>.',
+            self::class,
+            self::class
+        ));
     }
 
     /**
