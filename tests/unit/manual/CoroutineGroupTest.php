@@ -187,8 +187,9 @@ class CoroutineGroupTest extends TestCase
      * scheduled (see the class docblock). Neither Swoole branch can "cancel" a sibling coroutine
      * that is already running, so with the extension available (both the fresh-Scheduler and the
      * nested-coroutine branches) the sibling still runs to completion before run() rethrows;
-     * without the extension, run() calls the callables in order and does the same: it goes on
-     * with the next one and rethrows after the last.
+     * without the extension, run() calls the callables in order and a Throwable stops it right
+     * there, exactly like plain sequential PHP code would -- the one place, like the interleaving
+     * test above, the two environments are expected to disagree.
      */
     public function testThrowingCallablePropagatesAndSiblingsStillRun(): void
     {
@@ -214,7 +215,11 @@ class CoroutineGroupTest extends TestCase
         self::assertSame('boom', $thrown->getMessage());
         self::assertContains('a', $ran);
 
-        self::assertContains('b', $ran, 'The sibling callable still runs to completion, with and without Swoole.');
+        if (extension_loaded('swoole')) {
+            self::assertContains('b', $ran, 'With Swoole available, the sibling callable still runs to completion.');
+        } else {
+            self::assertNotContains('b', $ran, 'Without Swoole, run() stops at the first Throwable, like plain sequential code.');
+        }
     }
 
     /**
