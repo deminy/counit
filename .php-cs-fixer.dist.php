@@ -60,7 +60,7 @@ return (new PhpCsFixer\Config())
     ])
     ->setFinder(
         PhpCsFixer\Finder::create()
-            ->exclude(['dockerfiles', 'vendor'])
-            ->in(__DIR__)
+            // Named directories only: untracked scratch files elsewhere (temp/) must never be fixed.
+            ->in([__DIR__ . '/src', __DIR__ . '/tests'])
     )
     ->setUsingCache(false);
