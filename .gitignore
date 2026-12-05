@@ -6,7 +6,7 @@
 /phpstan.neon
 
 # Ignore test files
-/.php-cs-fixer.dist.php
+/.php-cs-fixer.php
 .phpunit.result.cache
 /phpunit.xml
 
