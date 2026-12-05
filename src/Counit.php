@@ -168,7 +168,8 @@ class Counit
      *                              PHPUnit for that test.
      * @return int return 0 if not running inside a coroutine, or when the coroutine was joined (run to completion
      *             before returning) for any of the reasons listed at the join condition below; otherwise, return
-     *             the coroutine ID, or -1 when failed creating a new coroutine to run the tests
+     *             the coroutine ID
+     * @throws Exception when the coroutine could not be created
      */
     public static function create(callable $callable, int $count = 0, ?callable $onJoin = null): int
     {
@@ -460,6 +461,11 @@ class Counit
             // handlers on the shared stacks; see HandlerIsolation.
             HandlerIsolation::adopt($id);
 
+            // Nothing ran: without this the test would be credited and pass, or be joined forever.
+            if (!is_int($id)) {
+                throw Exception::coroutineNotCreated();
+            }
+
             // The calling coroutine is running again (the child finished or yielded): re-claim
             // the assertion counter for whichever test it is running.
             Attribution::resumed(true);
@@ -572,7 +578,7 @@ class Counit
                 // rest of this test; see HandlerIsolation::joining().
                 HandlerIsolation::joining($id);
                 Attribution::suspended();
-                Signals::join($done, is_int($id) ? $id : -1, $thrown);
+                Signals::join($done, $id, $thrown);
                 Attribution::resumed();
                 HandlerIsolation::handBack($id);
 
@@ -618,7 +624,7 @@ class Counit
 
                 // PHPUnit is about to verify the expectations the body has registered so far;
                 // one it registers from here on is verified when the body ends.
-                if ($caller instanceof TestCase && is_int($id)) {
+                if ($caller instanceof TestCase) {
                     LateExpectations::watch($caller, $id);
                 }
 
@@ -627,7 +633,7 @@ class Counit
                 Coverage::deferred($testId);
             }
 
-            return ($id !== false) ? $id : -1; // @phpstan-ignore return.type
+            return $id;
         }
 
         self::runWithDeferred($callable);
@@ -778,6 +784,7 @@ class Counit
      * --enforce-time-limit is active, for the same body-must-truly-finish reason; see TimeLimit.
      *
      * @throws \Throwable whatever the callable threw
+     * @throws Exception when the coroutine could not be created
      */
     public static function createAndJoin(callable $callable): mixed
     {
@@ -860,13 +867,18 @@ class Counit
         // See create(): the handlers of a body that yielded where counit cannot observe it.
         HandlerIsolation::adopt($id);
 
+        // See create(): nothing ran, and the join below would never end.
+        if (!is_int($id)) {
+            throw Exception::coroutineNotCreated();
+        }
+
         // Back on the calling coroutine: it is running again because the child finished or
         // yielded. Re-claim the assertion counter, then hand it over for the wait.
         Attribution::resumed(true);
         // See create(): what the joined body leaves on the handler stacks is handed back.
         HandlerIsolation::joining($id);
         Attribution::suspended();
-        Signals::join($done, is_int($id) ? $id : -1, $thrown);
+        Signals::join($done, $id, $thrown);
         Attribution::resumed();
         HandlerIsolation::handBack($id);
 

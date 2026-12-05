@@ -349,78 +349,91 @@ class TestCase extends BaseTestCase
             // in the body's coroutine: it is handed to the body. See HandlerIsolation.
             HandlerIsolation::bodyOwnsPreparationHandlers();
 
-            Counit::create(function () use ($methodName, $testArguments, &$useNativeAfterHooks, &$createReturned): void {
-                // How the body ended decides, under PHPUnit's newest rules, whether an after-test
-                // hook's Throwable counts at all; see invokeRelocatedAfterTestHooks().
-                $bodyThrowable = null;
+            // Whether the body's coroutine was started at all; see the finally block below.
+            $bodyStarted = false;
 
-                try {
-                    // The test method, tearDownCoroutine() and the Counit::defer() cleanups run
-                    // inside the coroutine, strictly after one another -- pass or fail. A
-                    // Throwable thrown there before the first yield errors the test
-                    // synchronously; after a yield it is reported once the run has drained
-                    // (see LateFailures).
+            try {
+                Counit::create(function () use ($methodName, $testArguments, &$useNativeAfterHooks, &$createReturned, &$bodyStarted): void {
+                    $bodyStarted = true;
+
+                    // How the body ended decides, under PHPUnit's newest rules, whether an after-test
+                    // hook's Throwable counts at all; see invokeRelocatedAfterTestHooks().
+                    $bodyThrowable = null;
+
                     try {
-                        $this->invokeTestMethodWithCleanups($methodName, $testArguments);
-                    } catch (\Throwable $t) {
-                        // An expectation the body registered after its first yield is verified
-                        // here, where PHPUnit verifies one -- after the body and its cleanups,
-                        // ahead of the after-test hooks, which see a body that passed when its
-                        // expected exception came. A no-op for a body PHPUnit still waits for:
-                        // PHPUnit verifies that one. See LateExpectations.
-                        $t = LateExpectations::bodyFinished($this, $t);
-                        if ($t !== null) {
-                            throw $t;
+                        // The test method, tearDownCoroutine() and the Counit::defer() cleanups run
+                        // inside the coroutine, strictly after one another -- pass or fail. A
+                        // Throwable thrown there before the first yield errors the test
+                        // synchronously; after a yield it is reported once the run has drained
+                        // (see LateFailures).
+                        try {
+                            $this->invokeTestMethodWithCleanups($methodName, $testArguments);
+                        } catch (\Throwable $t) {
+                            // An expectation the body registered after its first yield is verified
+                            // here, where PHPUnit verifies one -- after the body and its cleanups,
+                            // ahead of the after-test hooks, which see a body that passed when its
+                            // expected exception came. A no-op for a body PHPUnit still waits for:
+                            // PHPUnit verifies that one. See LateExpectations.
+                            $t = LateExpectations::bodyFinished($this, $t);
+                            if ($t !== null) {
+                                throw $t;
+                            }
                         }
-                    }
 
-                    $unmet = LateExpectations::bodyFinished($this, null);
-                    if ($unmet !== null) {
-                        throw $unmet;
-                    }
-
-                    // PHPUnit verifies a test's mocks between its test method -- which, under
-                    // counit, includes tearDownCoroutine() and the Counit::defer() cleanups -- and
-                    // its after-test hooks; so does the verification counit deferred at the first
-                    // yield. Not for a joined test, whose mocks PHPUnit verifies itself. See
-                    // MockExpectations.
-                    if ($createReturned && !$useNativeAfterHooks) { // @phpstan-ignore booleanAnd.leftAlwaysFalse
-                        MockExpectations::verifyDeferred($this);
-
-                        // Then PHPUnit compares the output with an expectation, still ahead of
-                        // the after-test hooks; see LateExpectations.
-                        $unmet = LateExpectations::outputDue($this, false);
+                        $unmet = LateExpectations::bodyFinished($this, null);
                         if ($unmet !== null) {
                             throw $unmet;
                         }
-                    }
-                } catch (\Throwable $t) {
-                    $bodyThrowable = $t;
 
-                    throw $t;
-                } finally {
-                    // The relocated tearDown()/#[After] hooks run last, even when the body, a
-                    // cleanup or tearDownCoroutine() threw -- the same guarantee PHPUnit itself
-                    // gives -- unlike PHPUnit's own hook invocation, which runBare() (final)
-                    // issues on the main coroutine as soon as this callable first yields.
-                    // Skipped when the hooks were handed back to PHPUnit for this test (see
-                    // $useNativeAfterHooks), so they can never run twice.
-                    // Flipped by reference from the join callback below, before this
-                    // coroutine can resume.
-                    // A body that never yielded is handed back too: PHPUnit's own hook
-                    // invocation is still to come and has the correct timing, so it runs the
-                    // hooks once, with its exact rules -- an expected exception counts as a
-                    // passing body there, and a joined test cannot run them a second time.
-                    if (!$useNativeAfterHooks && !$createReturned) { // @phpstan-ignore booleanNot.alwaysTrue
-                        $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
+                        // PHPUnit verifies a test's mocks between its test method -- which, under
+                        // counit, includes tearDownCoroutine() and the Counit::defer() cleanups -- and
+                        // its after-test hooks; so does the verification counit deferred at the first
+                        // yield. Not for a joined test, whose mocks PHPUnit verifies itself. See
+                        // MockExpectations.
+                        if ($createReturned && !$useNativeAfterHooks) { // @phpstan-ignore booleanAnd.leftAlwaysFalse
+                            MockExpectations::verifyDeferred($this);
+
+                            // Then PHPUnit compares the output with an expectation, still ahead of
+                            // the after-test hooks; see LateExpectations.
+                            $unmet = LateExpectations::outputDue($this, false);
+                            if ($unmet !== null) {
+                                throw $unmet;
+                            }
+                        }
+                    } catch (\Throwable $t) {
+                        $bodyThrowable = $t;
+
+                        throw $t;
+                    } finally {
+                        // The relocated tearDown()/#[After] hooks run last, even when the body, a
+                        // cleanup or tearDownCoroutine() threw -- the same guarantee PHPUnit itself
+                        // gives -- unlike PHPUnit's own hook invocation, which runBare() (final)
+                        // issues on the main coroutine as soon as this callable first yields.
+                        // Skipped when the hooks were handed back to PHPUnit for this test (see
+                        // $useNativeAfterHooks), so they can never run twice.
+                        // Flipped by reference from the join callback below, before this
+                        // coroutine can resume.
+                        // A body that never yielded is handed back too: PHPUnit's own hook
+                        // invocation is still to come and has the correct timing, so it runs the
+                        // hooks once, with its exact rules -- an expected exception counts as a
+                        // passing body there, and a joined test cannot run them a second time.
+                        if (!$useNativeAfterHooks && !$createReturned) { // @phpstan-ignore booleanNot.alwaysTrue
+                            $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
+                        }
+                        if (!$useNativeAfterHooks) {
+                            $this->invokeRelocatedAfterTestHooks($bodyThrowable);
+                        }
                     }
-                    if (!$useNativeAfterHooks) {
-                        $this->invokeRelocatedAfterTestHooks($bodyThrowable);
-                    }
+                }, 1, function () use (&$useNativeAfterHooks): void {
+                    $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
+                });
+            } finally {
+                // The coroutine could not be created (Counit::create() throws): the replay
+                // above never runs, so the after-test hooks are handed back to PHPUnit.
+                if (!$bodyStarted) {
+                    self::setAfterTestHookSuppression(false, static::class);
                 }
-            }, 1, function () use (&$useNativeAfterHooks): void {
-                $useNativeAfterHooks = self::setAfterTestHookSuppression(false, static::class);
-            });
+            }
             $createReturned = true;
 
             return null;

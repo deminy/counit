@@ -255,7 +255,7 @@ final class CoroutineGroup
         $cids = [];
 
         foreach ($callables as $callable) {
-            $cids[] = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $test, $waitGroup, &$thrown, $errorReporting): void {
+            $cid = Coroutine::create(Diagnostics::onStackOf($test, function () use ($callable, $test, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
                 // The member asserts for the test that runs the group; see
                 // Attribution::memberStarted().
@@ -280,6 +280,17 @@ final class CoroutineGroup
                 }
             }));
 
+            // The member never ran, so nothing calls done() for it: the others are still waited
+            // for, and the group fails after that.
+            if (!is_int($cid)) {
+                $thrown ??= Exception::coroutineNotCreated();
+                $waitGroup->done();
+
+                continue;
+            }
+
+            $cids[] = $cid;
+
             // The member has yielded or finished: this coroutine holds the counter again.
             Attribution::memberYielded();
         }
@@ -297,13 +308,13 @@ final class CoroutineGroup
             // wait() leaves it marked as waiting ("WaitGroup misuse: reused before previous
             // wait has returned"), so the coroutines themselves are joined.
             foreach ($cids as $cid) {
-                if (is_int($cid) && Coroutine::exists($cid)) {
+                if (Coroutine::exists($cid)) {
                     Coroutine::cancel($cid, true); // @phpstan-ignore arguments.count
                 }
             }
 
             // Those that did not end in the cancel() call itself (their cleanup yielded).
-            $running = array_values(array_filter($cids, static fn (mixed $cid): bool => is_int($cid) && Coroutine::exists($cid)));
+            $running = array_values(array_filter($cids, static fn (int $cid): bool => (bool) Coroutine::exists($cid)));
 
             if ($running !== []) {
                 Coroutine::join($running);
