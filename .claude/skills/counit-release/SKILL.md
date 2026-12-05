@@ -95,7 +95,7 @@ Read the full message of every commit that touches `src/`, `counit`, `composer.j
 A series **has something to release** when at least one commit since its previous tag changes what a consumer gets:
 code under `src/`, the `counit` script, `composer.json`, or user-facing documentation. Commits that only touch
 `.github/`, `tests/`, `dockerfiles/`, `docker-compose.yml`, `CLAUDE.md`, `.claude/` or `CHANGELOG.md` do not make a
-release on their own. If a series the user named explicitly has nothing to release, say so and ask whether to skip
+release on their own, and neither do minor documentation updates (see "What to leave out" in Step 3). If a series the user named explicitly has nothing to release, say so and ask whether to skip
 it; if the series was only implied (empty input), skip it and say so in the Step 3 summary.
 
 Then check that the version is free, for each version to release:
@@ -153,11 +153,15 @@ Bug-fix release for the 1.x series: <the one or two things this release is about
 - **Bullets**: a bold lead phrase, then plain sentences written for someone who uses counit, not someone who
   maintains it: the visible symptom and the conditions, not the internal mechanism. End with the short hashes of
   the commits that made the change, in parentheses; the hashes are the series branch's own commits.
-- **What to leave out**: CI and workflow changes, test-only changes, `CLAUDE.md`, local tooling, and anything else
-  a consumer of the package cannot observe. If such work is worth one line, it goes under `### Housekeeping`;
-  normally it is left out entirely. Never mention internal reviews, review reports or files under `temp/`.
-- **Concise**: the newest entries (1.1.5 and later) are the model, not the long 0.3.0/1.1.0 ones. One bullet per
-  user-visible change; fold follow-up commits into the bullet of the change they belong to.
+- **Concise**: the entry is a short summary of the release for users, highlighting the most important changes and
+  bug fixes, not a list of every commit. The newest entries (1.1.5 and later) are the model, not the long
+  0.3.0/1.1.0 ones. One bullet per user-visible change; fold follow-up commits into the bullet of the change they
+  belong to.
+- **What to leave out**: documentation updates (`README.md`, `docs/`, docblocks), unit-test changes, the
+  development environment (Docker, `dockerfiles/`, `docker-compose.yml`, local tooling), CI and workflow changes,
+  `CLAUDE.md`, `.claude/`, and other minor changes (wording, refactorings, style fixes). Include one only when it is
+  significant to users, e.g. a documented behavior that was wrong or a newly tested Swoole series; it then goes
+  under `### Housekeeping` in one line. Never mention internal reviews, review reports or files under `temp/`.
 - **A 0.x entry that ports a 1.x change** may defer to it (`as in 1.1.5`, `same change as 1.1.3`) instead of
   repeating the explanation, and says `mirroring 1.1.7` in its opening paragraph when the whole release is a port.
   It still lists its own branch's commit hashes.
