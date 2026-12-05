@@ -196,7 +196,7 @@ class Counit
     {
         Helper::hideFramesFromStackTraces();
 
-        $trace  = debug_backtrace();
+        $trace  = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
         $caller = $trace[1]['object'] ?? null;
 
         // Validation comes first, with and without Swoole: a misuse fails in both modes, and
