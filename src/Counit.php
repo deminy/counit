@@ -177,6 +177,14 @@ class Counit
     private static $lastCreateFinished = false;
 
     /**
+     * The caller's frame of a create()/createAndJoin() call that is repeated inside a scheduler of
+     * its own (see Helper::timeLimitedRun()), where the repeated call's own caller is counit's.
+     *
+     * @var array{function: string, object?: object}|null
+     */
+    private static $callerInOwnScheduler;
+
+    /**
      * To run test cases asynchronously when running unit tests using counit (and with the Swoole extension enabled).
      * If the Swoole extension is not enabled, or counit is not in use, the test cases will be executed in the same way
      * as under PHPUnit.
@@ -196,8 +204,23 @@ class Counit
     {
         Helper::hideFramesFromStackTraces();
 
-        $trace  = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        $trace = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        if (self::$callerInOwnScheduler !== null) {
+            $trace[1]                   = self::$callerInOwnScheduler;
+            self::$callerInOwnScheduler = null;
+        }
         $caller = $trace[1]['object'] ?? null;
+
+        // A time-limited run: PHPUnit runs outside the scheduler; see Helper::timeLimitedRun().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            $frame = $trace[1] ?? null;
+
+            return Helper::inOwnScheduler(static function () use ($frame, $callable, $count): int {
+                self::$callerInOwnScheduler = $frame;
+
+                return self::create($callable, $count);
+            });
+        }
 
         // Validation comes first, with and without Swoole: a misuse fails in both modes, and
         // before a coroutine is created. The credit itself is applied only after the spawn (see
@@ -595,6 +618,27 @@ class Counit
      */
     public static function createAndJoin(callable $callable)
     {
+        $caller                     = self::$callerInOwnScheduler['object'] ?? null;
+        self::$callerInOwnScheduler = null;
+
+        // See create().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            $found = null;
+            foreach (debug_backtrace() as $frame) {
+                if (isset($frame['object']) && $frame['object'] instanceof TestCase) {
+                    $found = $frame;
+
+                    break;
+                }
+            }
+
+            return Helper::inOwnScheduler(static function () use ($found, $callable) {
+                self::$callerInOwnScheduler = $found;
+
+                return self::createAndJoin($callable);
+            });
+        }
+
         if (!Helper::isCoroutineFriendly()) {
             return $callable();
         }
@@ -605,8 +649,7 @@ class Counit
         // The nearest TestCase frame is the test being joined. It is not always the direct caller:
         // when create() delegates here for a manual-approach producer, the direct caller is that
         // static create() frame, and the test object sits one frame further out.
-        $caller = null;
-        foreach (debug_backtrace() as $frame) {
+        foreach ($caller === null ? debug_backtrace() : [] as $frame) {
             if (isset($frame['object']) && $frame['object'] instanceof TestCase) {
                 $caller = $frame['object'];
 

@@ -434,6 +434,8 @@ jobs:
             # Nothing may surface as a deferred end-of-run failure: the timeout must land inside
             # PHPUnit's native handling, not in counit's after-the-summary block.
             if grep -qF 'already been reported as passed' /tmp/time-limit.err; then exit 1; fi
+            # Swoole 6.3.1+ disables PHPUnit's pcntl functions inside a coroutine scheduler.
+            if grep -qF 'has been disabled' /tmp/time-limit.log /tmp/time-limit.err; then exit 1; fi
             case "$target" in
               TimeLimitLargeTest)
                 # A @large class sleeps past the 1-second default limit but under the 60-second
@@ -455,6 +457,16 @@ jobs:
           ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 --fail-on-risky tests/regression/TimeLimitAutomaticTest.php > /tmp/time-limit-risky.log 2>&1 || rc=$?
           cat /tmp/time-limit-risky.log
           test "$rc" -eq 1
+          # A tearDown() that hangs after the test failed is still aborted at the limit.
+          rc=0
+          SECONDS=0
+          ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 tests/regression/TimeLimitTearDownHangTest.php > /tmp/time-limit-hang.log 2>&1 || rc=$?
+          elapsed=$SECONDS
+          cat /tmp/time-limit-hang.log
+          test "$rc" -eq 1
+          test "$elapsed" -lt 4
+          grep -qF 'Tests: 1, Assertions: 1, Failures: 1.' /tmp/time-limit-hang.log
+          if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-hang.log; then exit 1; fi
 
       - name: Test Global-State Backup Semantics
         # @backupGlobals / @backupStaticAttributes (and the matching configuration): PHPUnit

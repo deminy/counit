@@ -53,6 +53,15 @@ class TestCase extends BaseTestCase
     {
         Helper::hideFramesFromStackTraces();
 
+        // A time-limited run: PHPUnit runs outside the scheduler; see Helper::timeLimitedRun().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            Helper::inOwnScheduler(function (): void {
+                $this->runBare();
+            });
+
+            return;
+        }
+
         if (Helper::isCoroutineFriendly()) {
             // A test something @depends on cannot be allowed to merely start here: PHPUnit
             // records its return value and verdict when runBare() returns -- under counit, the

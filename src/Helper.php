@@ -9,6 +9,16 @@ use Swoole\Coroutine;
 class Helper
 {
     /**
+     * Whether PHPUnit runs outside the coroutine scheduler and each test gets a scheduler of its
+     * own (see timeLimitedRun()). Set by the `counit` script only.
+     *
+     * @internal this property is not covered by the backward compatibility promise for counit
+     *
+     * @var bool
+     */
+    public static $schedulerPerTest = false;
+
+    /**
      * @var string
      */
     protected static $prefix = '';
@@ -52,6 +62,102 @@ class Helper
     public static function isCoroutineFriendly(): bool
     {
         return extension_loaded('swoole') && (Coroutine::getCid() !== -1);
+    }
+
+    /**
+     * Whether the invocation enforces time limits (--enforce-time-limit, or enforceTimeLimit="true"
+     * in the XML configuration), with pcntl available. PHPUnit arms and handles those limits with
+     * pcntl_signal() and pcntl_alarm(), which Swoole 6.3.1+ disables while a coroutine scheduler
+     * runs. So the `counit` script runs such an invocation outside any scheduler, and each test gets
+     * one of its own (inOwnScheduler()), on every Swoole series alike. No concurrency is lost:
+     * TimeLimit joins every test of such a run anyway. Class-level hooks, data providers and the
+     * manual approach's code outside Counit::create() then run outside any coroutine; see
+     * docs/compatibility.md. The configuration file is found as PHPUnit 8/9 find it: -c or
+     * --configuration (a file, or a directory holding phpunit.xml or phpunit.xml.dist), else
+     * phpunit.xml or phpunit.xml.dist in the working directory.
+     *
+     * @param string[] $argv
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function timeLimitedRun(array $argv): bool
+    {
+        if (!function_exists('pcntl_signal') || !function_exists('pcntl_alarm') || !function_exists('pcntl_async_signals')) {
+            return false;
+        }
+        // PHPUnit does not enforce time limits while a debugging session is active, and TimeLimit
+        // then joins nothing; see TimeLimit::enforcedForRun().
+        if (extension_loaded('xdebug') && function_exists('xdebug_is_debugger_active') && xdebug_is_debugger_active()) {
+            return false;
+        }
+
+        $file = null;
+        foreach ($argv as $i => $arg) {
+            if ($arg === '--enforce-time-limit') {
+                return true;
+            }
+            if ($arg === '--no-configuration') {
+                return false;
+            }
+            if (($arg === '-c' || $arg === '--configuration') && isset($argv[$i + 1])) {
+                $file = $argv[$i + 1];
+            } elseif (strpos($arg, '--configuration=') === 0) {
+                $file = substr($arg, strlen('--configuration='));
+            }
+        }
+
+        $candidates = [];
+        foreach ($file === null ? ['.'] : [$file] as $path) {
+            $candidates = is_dir($path) ? [$path . '/phpunit.xml', $path . '/phpunit.xml.dist'] : [$path];
+        }
+        foreach ($candidates as $candidate) {
+            if (!is_file($candidate)) {
+                continue;
+            }
+            $document = new \DOMDocument();
+            if (!@$document->load($candidate)) {
+                return false; // PHPUnit reports it.
+            }
+
+            return $document->documentElement !== null
+                && filter_var($document->documentElement->getAttribute('enforceTimeLimit'), FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
+    }
+
+    /**
+     * Runs $callable in a coroutine scheduler of its own and hands its result, or what it threw,
+     * back to the caller outside the scheduler; used for each test when $schedulerPerTest is set.
+     * An exit() honored inside it (endProcess()) ends the process here, outside it.
+     *
+     * @template T
+     *
+     * @param callable(): T $callable
+     *
+     * @return T
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function inOwnScheduler(callable $callable)
+    {
+        $result = $thrown = null;
+        \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown): void {
+            try {
+                $result = $callable();
+            } catch (\Throwable $t) {
+                $thrown = $t;
+            }
+        });
+
+        if (self::$exitStatus !== null) {
+            exit(self::$exitStatus);
+        }
+        if ($thrown !== null) {
+            throw $thrown;
+        }
+
+        return $result; // @phpstan-ignore return.type (the callable returned it, as it did not throw)
     }
 
     /**

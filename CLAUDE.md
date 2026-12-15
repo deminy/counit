@@ -86,6 +86,14 @@ blocking) is the central design constraint of the codebase: every change must be
   one). Failures that could not be reported through PHPUnit are printed after the summary and force a non-zero exit.
   On `master`, `InterceptedExit` removes the crash report PHPUnit prints when its own `exit()` (a bail-out found
   after the XML configuration is loaded) is intercepted, and restores the status.
+  Swoole 6.3.1+ disables `pcntl_signal()`, `pcntl_alarm()` and their kin while a scheduler runs, and PHPUnit times
+  `--enforce-time-limit` (and on `master` `--timeout`) with them. So a time-limited run (`Helper::timeLimitedRun()`:
+  those options, also from the XML configuration, with pcntl) runs PHPUnit outside the scheduler, on every Swoole
+  series, and each test gets a scheduler of its own (`Helper::inOwnScheduler()`, from `TestCase` -- on `master`
+  around `invokeTestMethod()`, on `0.x` around the whole `runBare()` -- and from `Counit::create()`/`createAndJoin()`).
+  Those runs join every test anyway; data providers and the class-level hooks (on `master` every test hook) then run
+  outside any coroutine (documented). On `master` the script also registers PHPUnit 13.2+'s `SIGINT` handler before
+  the scheduler starts (`Helper::registerInterruptHandlerEarly()`).
 
 ### The core problem
 
