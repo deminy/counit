@@ -8,6 +8,27 @@ Two release series are maintained in parallel: the **1.x** series (branch `maste
 ~13.0, while the **0.x** series (branch `0.x`) is the maintenance line for PHPUnit ~8.0 / ~9.0. Tags carry no `v`
 prefix.
 
+## 1.1.8 - 2026-12-15
+
+Bug-fix release for the 1.x series: time limits work on Swoole 6.3.1. Supported versions are unchanged (~12.5.24 on
+PHP >= 8.3, ~13.0 on PHP >= 8.4.1), and no test needs changing. **Upgrade if you run `--enforce-time-limit` or
+`--timeout`**: on Swoole 6.3.1 they enforced nothing.
+
+**Upgrade note.** In a time-limited run only the test bodies run in a coroutine: hooks and data providers run outside
+one, and a coroutine or timer a test leaves behind is not resumed.
+
+### Bug fixes
+
+- **Time limits work on Swoole 6.3.1**, which disables the `pcntl` functions PHPUnit times tests with inside a
+  coroutine scheduler. A time-limited run also no longer hangs on a coroutine a test leaves behind, or ends with
+  "Uncaught TimeoutException" when a limit runs out outside the test body. (de9b93c, 31cfeac, 23e4231)
+- **A coroutine that cannot be started fails the test**, instead of the test passing without its body or waiting
+  forever. (14e7533)
+- **A misused assertion credit is rejected without Swoole too.** (97d5db5)
+- **`COUNIT_SILENCE_TEARDOWN_NOTICE=0` no longer silences notices**, nor does an empty value. (0ba2197)
+
+**Full changelog**: https://github.com/deminy/counit/compare/1.1.7...1.1.8
+
 ## 1.1.7 - 2026-12-04
 
 Bug-fix release for the 1.x series: closes most of the remaining differences from plain PHPUnit for tests that fail,
@@ -256,6 +277,23 @@ Major release: counit now targets **PHPUnit ~13.0** on **PHP >= 8.4.1**.
   risky-test noise. (27c5e47)
 
 **Full changelog**: https://github.com/deminy/counit/compare/0.2.1...1.0.0
+
+## 0.3.7 - 2026-12-15
+
+Bug-fix release for the PHPUnit 8/9 maintenance series, mirroring 1.1.8. Supported versions are unchanged
+(PHPUnit ~8.0 / ~9.0 on PHP >= 7.2), and no test needs changing. **Upgrade if you run `--enforce-time-limit`.**
+
+**Upgrade note.** In a time-limited run, class-level hooks, data providers and the manual approach's code outside
+`Counit::create()` run outside any coroutine, and a coroutine or timer a test leaves behind is not resumed.
+
+### Bug fixes
+
+- **`--enforce-time-limit` works on Swoole 6.3.1**, as in 1.1.8. (14af18e, eab92bd, 377e312)
+- **A coroutine that cannot be started fails the test**, as in 1.1.8. (1a5d76f)
+- **A misused assertion credit is rejected without Swoole too**, as in 1.1.8. (2914a14)
+- **`COUNIT_SILENCE_TEARDOWN_NOTICE=0` no longer silences notices**, as in 1.1.8. (62dc0b0)
+
+**Full changelog**: https://github.com/deminy/counit/compare/0.3.6...0.3.7
 
 ## 0.3.6 - 2026-12-04
 
