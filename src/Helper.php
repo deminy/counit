@@ -38,6 +38,9 @@ class Helper
     /** The status of the exit() that ended the run from inside a coroutine; null while there was none. */
     private static ?int $exitStatus = null;
 
+    /** What the test body printed in its own scheduler; see inOwnScheduler(). */
+    private static string $ownSchedulerOutput = '';
+
     /** Whether abortCurlWaits() has run: once per process. */
     private static bool $curlWaitsAborted = false;
 
@@ -152,7 +155,8 @@ class Helper
         while (ob_get_level() > 0 && ($content = @ob_get_clean()) !== false) {
             $buffered = $content . $buffered;
         }
-        fwrite(STDOUT, $buffered);
+        fwrite(STDOUT, self::$ownSchedulerOutput . $buffered);
+        self::$ownSchedulerOutput = '';
 
         self::abortCurlWaits();
 
@@ -394,6 +398,13 @@ class Helper
      * back to the caller outside the scheduler; used for each test body when $schedulerPerTest is
      * set. An exit() honored inside it (endProcess()) ends the process here, outside it.
      *
+     * The scheduler ends as soon as $callable returns: a coroutine or a Swoole\Timer the test
+     * left behind stays suspended for good, and nothing of it runs any more (Swoole\Event::exit();
+     * checked on Swoole 4.8 to 6.3) -- where Swoole\Coroutine\run() would wait for it, past the
+     * test's time limit or forever. What $callable prints is captured and printed again outside
+     * the scheduler, into PHPUnit's output buffer: Swoole gives every coroutine an output-buffer
+     * stack of its own.
+     *
      * PHPUnit 13.5's --timeout handler sets its alarm again when it handles one, which Swoole 6.3.1+
      * refuses inside the scheduler. While the body runs, a stand-in handler aborts the test with
      * PHPUnit's own exception instead, and PHPUnit's handler is called once the scheduler has
@@ -420,7 +431,8 @@ class Helper
         if (function_exists('pcntl_signal_get_handler') && method_exists($limiter, 'isExceededWithin') // @phpstan-ignore function.alreadyNarrowedType
             && method_exists($limiter, 'exceptionForAbortedTest') && $limiter::isActive()) {
             $current = pcntl_signal_get_handler(SIGALRM);
-            if ($current instanceof \Closure && (new \ReflectionFunction($current))->getClosureThis() instanceof $limiter) {
+            $scope   = $current instanceof \Closure ? (new \ReflectionFunction($current))->getClosureScopeClass()?->getName() : null;
+            if ($scope === $limiter) {
                 $handler = $current;
                 pcntl_signal(SIGALRM, static function () use ($limiter, &$fired): void {
                     if (!$fired && $limiter::isExceededWithin(0)) {
@@ -429,17 +441,47 @@ class Helper
                         throw $limiter::exceptionForAbortedTest();
                     }
                 });
+            } elseif ($scope !== \SebastianBergmann\Invoker\Invoker::class) {
+                self::notice('timeout-handler', 'PHPUnit\'s --timeout handler is not the one counit expects (PHPUnit\'s internals have changed); on Swoole 6.3.1+ an exceeded --timeout may not abort the test.');
             }
         }
 
-        $result = $thrown = null;
+        $result   = $thrown = null;
+        $finished = false;
 
         try {
-            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown): void {
+            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown, &$finished): void {
+                // Chunk size 1: every write reaches the property at once, also from a coroutine
+                // that is never resumed.
+                ob_start(static function (string $chunk): string {
+                    self::$ownSchedulerOutput .= $chunk;
+
+                    return '';
+                }, 1);
+
                 try {
                     $result = $callable();
                 } catch (\Throwable $t) {
                     $thrown = $t;
+                } finally {
+                    $finished = true;
+                    while (ob_get_level() > 0) {
+                        ob_end_flush();
+                    }
+
+                    // Leave what the test left behind suspended; see above.
+                    if (Coroutine::stats()['coroutine_num'] > 1 || \Swoole\Timer::list()->count() > 0) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
+                        Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
+                        \Swoole\Timer::clearAll();
+                        \Swoole\Event::defer(static function () use (&$thrown): void {
+                            try {
+                                \Swoole\Event::exit();
+                            } catch (\Throwable $t) {
+                                // A time limit exceeded just now: the test's verdict.
+                                $thrown ??= $t;
+                            }
+                        });
+                    }
                 }
             });
         } finally {
@@ -453,6 +495,9 @@ class Helper
                     }
                 }
             }
+
+            echo self::$ownSchedulerOutput;
+            self::$ownSchedulerOutput = '';
         }
 
         if (self::$exitStatus !== null) {
@@ -460,6 +505,10 @@ class Helper
         }
         if ($thrown !== null) {
             throw $thrown;
+        }
+        if (!$finished) {
+            // Every coroutine waited for something that could not come.
+            throw new Exception('The test never finished: all of its coroutines were asleep (a deadlock).');
         }
 
         return $result; // @phpstan-ignore return.type (the callable returned it, as it did not throw)

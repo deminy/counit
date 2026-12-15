@@ -585,6 +585,23 @@ jobs:
           test "$elapsed" -lt 4
           grep -qF 'Tests: 1, Assertions: 1, Failures: 1.' /tmp/time-limit-hang.log
           if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-hang.log; then exit 1; fi
+          # Each test body gets a scheduler of its own in a time-limited run: its output still
+          # reaches PHPUnit, and a coroutine, a timer or a CoroutineGroup member it leaves behind
+          # neither holds the run up nor runs later.
+          for target in TimeLimitLeftoversTest TimeLimitLeftoversManualTest; do
+            rc=0
+            SECONDS=0
+            ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=5 "tests/regression/${target}.php" > /tmp/time-limit-left.log 2>&1 || rc=$?
+            elapsed=$SECONDS
+            cat /tmp/time-limit-left.log
+            test "$rc" -eq 0
+            test "$elapsed" -lt 3
+            case "$target" in
+              TimeLimitLeftoversTest) grep -qF 'OK (3 tests, 3 assertions)' /tmp/time-limit-left.log ;;
+              TimeLimitLeftoversManualTest) grep -qF 'OK (2 tests, 2 assertions)' /tmp/time-limit-left.log ;;
+            esac
+            if grep -qF -e 'resumed' -e 'ticked' -e 'has been disabled' /tmp/time-limit-left.log; then exit 1; fi
+          done
           # With --timeout as well (PHPUnit 13.4+), a test that hangs within its own limit is
           # aborted by the run's limit: exit code 124, not the watchdog's kill.
           if ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
@@ -594,7 +611,8 @@ jobs:
             test "$rc" -eq 124
             # PHPUnit 13.4 lets the hanging test finish; 13.5 aborts it (measured, also without counit).
             grep -qE '^(Tests: 2, Assertions: 1, Errors: 1\.|OK \(2 tests, 2 assertions\))$' /tmp/time-limit-run.log
-            if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-run.log; then exit 1; fi
+            if grep -qF 'has been disabled' /tmp/time-limit-run.log; then exit 1; fi
+            if grep -qxF 'Tests: 2, Assertions: 1, Errors: 1.' /tmp/time-limit-run.log && grep -qF 'was not aborted' /tmp/time-limit-run.log; then exit 1; fi
           fi
 
       - name: Test Global-State Backup Semantics

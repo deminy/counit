@@ -124,8 +124,7 @@ if (extension_loaded('swoole') && Deminy\Counit\Helper::invocationRunsTests($_SE
             // Swoole only honors hook flags configured before the coroutine scheduler starts, so
             // they must be set here rather than from inside a test. See
             // Deminy\Counit\Helper::coroutineHookFlags() for why STDIO/file hooks are excluded.
-            'hook_flags'     => Deminy\Counit\Helper::coroutineHookFlags(),
-            'exit_condition' => static fn (): bool => Swoole\Coroutine::stats()['coroutine_num'] === 0,
+            'hook_flags' => Deminy\Counit\Helper::coroutineHookFlags(),
         ]
     );
 
@@ -139,6 +138,8 @@ if (extension_loaded('swoole') && Deminy\Counit\Helper::invocationRunsTests($_SE
     } else {
         // See Deminy\Counit\Helper::registerInterruptHandlerEarly().
         Deminy\Counit\Helper::registerInterruptHandlerEarly();
+        // Not for the schedulers of a time-limited run: Helper::inOwnScheduler() ends each one.
+        Swoole\Coroutine::set(['exit_condition' => static fn (): bool => Swoole\Coroutine::stats()['coroutine_num'] === 0]);
         Swoole\Coroutine\run(static function () use (&$code): void {
             // What PHPUnit prints while it handles an exit() Swoole intercepted is swallowed, and the
             // exit's own status kept; see Deminy\Counit\InterceptedExit.
