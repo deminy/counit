@@ -548,6 +548,8 @@ jobs:
             # Nothing may surface as a deferred end-of-run failure: the timeout must land inside
             # PHPUnit's native handling, not in counit's after-the-summary block.
             if grep -qF 'already been reported as passed' /tmp/time-limit.err; then exit 1; fi
+            # Swoole 6.3.1+ disables PHPUnit's pcntl functions inside a coroutine scheduler.
+            if grep -qF 'has been disabled' /tmp/time-limit.log /tmp/time-limit.err; then exit 1; fi
             case "$target" in
               TimeLimitAutomaticTest)
                 grep -qF 'Tests: 2, Assertions: 1, Risky: 1.' /tmp/time-limit.log
@@ -573,6 +575,27 @@ jobs:
           ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 --fail-on-risky tests/regression/TimeLimitAutomaticTest.php > /tmp/time-limit-risky.log 2>&1 || rc=$?
           cat /tmp/time-limit-risky.log
           test "$rc" -eq 1
+          # A tearDown() that hangs after the test failed is still aborted at the limit.
+          rc=0
+          SECONDS=0
+          ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 tests/regression/TimeLimitTearDownHangTest.php > /tmp/time-limit-hang.log 2>&1 || rc=$?
+          elapsed=$SECONDS
+          cat /tmp/time-limit-hang.log
+          test "$rc" -eq 1
+          test "$elapsed" -lt 4
+          grep -qF 'Tests: 1, Assertions: 1, Failures: 1.' /tmp/time-limit-hang.log
+          if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-hang.log; then exit 1; fi
+          # With --timeout as well (PHPUnit 13.4+), a test that hangs within its own limit is
+          # aborted by the run's limit: exit code 124, not the watchdog's kill.
+          if ./vendor/bin/phpunit --help | grep -qF -- '--timeout'; then
+            rc=0
+            ./counit -c phpunit.xml.dist --timeout 3 --enforce-time-limit --default-time-limit=1 tests/regression/RunTimeLimitWithTimeLimitsTest.php > /tmp/time-limit-run.log 2>&1 || rc=$?
+            cat /tmp/time-limit-run.log
+            test "$rc" -eq 124
+            # PHPUnit 13.4 lets the hanging test finish; 13.5 aborts it (measured, also without counit).
+            grep -qE '^(Tests: 2, Assertions: 1, Errors: 1\.|OK \(2 tests, 2 assertions\))$' /tmp/time-limit-run.log
+            if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-run.log; then exit 1; fi
+          fi
 
       - name: Test Global-State Backup Semantics
         # #[BackupGlobals]/#[BackupStaticProperties]/#[WithEnvironmentVariable]: PHPUnit snapshots
@@ -1933,6 +1956,8 @@ jobs:
             elapsed=$((SECONDS - start))
             cat /tmp/sig.log /tmp/sig.err
             echo "exit code $rc after $elapsed seconds"
+            # Swoole 6.3.1+ disables PHPUnit's pcntl functions inside a coroutine scheduler.
+            if grep -qF 'has been disabled' /tmp/sig.log /tmp/sig.err; then exit 1; fi
           }
           # Runs "$@" in the background and sends it SIGINT two seconds after the fixture's
           # third test has started -- and, with signals=2, once more two seconds later.
@@ -1955,6 +1980,8 @@ jobs:
             elapsed=$((SECONDS - start))
             cat /tmp/sig.log /tmp/sig.err
             echo "exit code $rc after $elapsed seconds"
+            # Swoole 6.3.1+ disables PHPUnit's pcntl functions inside a coroutine scheduler.
+            if grep -qF 'has been disabled' /tmp/sig.log /tmp/sig.err; then exit 1; fi
           }
           aborts=1
           if php -r 'exit(extension_loaded("swoole") && version_compare(phpversion("swoole"), "6.1.0", "<") ? 0 : 1);'; then

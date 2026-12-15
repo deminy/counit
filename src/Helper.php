@@ -11,6 +11,14 @@ class Helper
     /** How often abortCurlWaits() looks for a coroutine that waits in a curl request again. */
     private const ABORT_PASSES = 8;
 
+    /**
+     * Whether PHPUnit runs outside the coroutine scheduler and each test body gets a scheduler of
+     * its own (see timeLimitedRun()). Set by the `counit` script only.
+     *
+     * @internal this property is not covered by the backward compatibility promise for counit
+     */
+    public static bool $schedulerPerTest = false;
+
     protected static string $prefix = '';
 
     protected static int $counter = 0;
@@ -327,6 +335,180 @@ class Helper
     }
 
     /**
+     * Whether the invocation enforces time limits (--enforce-time-limit, or enforceTimeLimit="true"
+     * in the XML configuration) or a time limit for the run (--timeout, PHPUnit 13.4+), with pcntl
+     * available. PHPUnit arms and handles those limits with pcntl_signal() and pcntl_alarm(), which
+     * Swoole 6.3.1+ disables while a coroutine scheduler runs. So the `counit` script runs such an
+     * invocation outside any scheduler, and each test body gets one of its own (inOwnScheduler()),
+     * on every Swoole series alike. No concurrency is lost: TimeLimit and VerdictSequencing join
+     * every test of such a run anyway. Code outside the body -- setUp(), before-test hooks,
+     * class-level hooks, data providers -- then runs outside any coroutine; see
+     * docs/compatibility.md. On any surprise (changed PHPUnit internals, an unreadable XML file)
+     * the answer is false: the run then takes the ordinary concurrent path.
+     *
+     * @param list<string> $argv
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function timeLimitedRun(array $argv): bool
+    {
+        if (!function_exists('pcntl_signal') || !function_exists('pcntl_alarm') || !function_exists('pcntl_async_signals')) {
+            return false;
+        }
+
+        $queuedEvents = self::queuedEventCount();
+
+        try {
+            $cli = self::cliArgumentsBuilder()->fromParameters($argv);
+            // --timeout exists only as of PHPUnit 13.4.
+            if (method_exists($cli, 'hasTimeout') && $cli->hasTimeout()) { // @phpstan-ignore function.alreadyNarrowedType
+                return true;
+            }
+            // PHPUnit does not enforce time limits while a debugging session is active, and
+            // TimeLimit then joins nothing; see TimeLimit::enforcedForRun().
+            if (extension_loaded('xdebug') && function_exists('xdebug_is_debugger_active') && xdebug_is_debugger_active()) {
+                return false;
+            }
+            if ($cli->hasEnforceTimeLimit()) {
+                return $cli->enforceTimeLimit();
+            }
+
+            $file = (new \PHPUnit\TextUI\CliArguments\XmlConfigurationFileFinder())->find($cli);
+
+            return $file !== false
+                && self::newPhpunitObject(\PHPUnit\TextUI\XmlConfiguration\Loader::class, self::discardingEmitter(...))->load($file)->phpunit()->enforceTimeLimit();
+        } catch (\PHPUnit\Exception) {
+            // Invalid CLI usage or an unreadable XML file: PHPUnit reports it.
+            return false;
+        } catch (\Throwable) {
+            self::notice('time-limited-run', 'could not tell whether time limits are enforced in this run (PHPUnit\'s internals have changed); if they are, on Swoole 6.3.1+ they may not work.');
+
+            return false;
+        } finally {
+            self::discardEventsQueuedSince($queuedEvents);
+        }
+    }
+
+    /**
+     * Runs $callable in a coroutine scheduler of its own and hands its result, or what it threw,
+     * back to the caller outside the scheduler; used for each test body when $schedulerPerTest is
+     * set. An exit() honored inside it (endProcess()) ends the process here, outside it.
+     *
+     * PHPUnit 13.5's --timeout handler sets its alarm again when it handles one, which Swoole 6.3.1+
+     * refuses inside the scheduler. While the body runs, a stand-in handler aborts the test with
+     * PHPUnit's own exception instead, and PHPUnit's handler is called once the scheduler has
+     * ended. Known residual: a test that catches the abort and keeps running is stopped by
+     * PHPUnit's watchdog process, not by PHPUnit's grace-period alarm, which is set only after the
+     * body ends.
+     *
+     * @template T
+     *
+     * @param callable(): T $callable
+     *
+     * @return T
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function inOwnScheduler(callable $callable): mixed
+    {
+        $limiter = \PHPUnit\Runner\TimeLimit\TimeLimitHandler::class;
+        $handler = null;
+        $fired   = false;
+
+        // Only PHPUnit 13.5's --timeout handler; while --enforce-time-limit times a test,
+        // php-invoker's handler is the one registered, and it makes no pcntl call.
+        if (function_exists('pcntl_signal_get_handler') && method_exists($limiter, 'isExceededWithin') // @phpstan-ignore function.alreadyNarrowedType
+            && method_exists($limiter, 'exceptionForAbortedTest') && $limiter::isActive()) {
+            $current = pcntl_signal_get_handler(SIGALRM);
+            if ($current instanceof \Closure && (new \ReflectionFunction($current))->getClosureThis() instanceof $limiter) {
+                $handler = $current;
+                pcntl_signal(SIGALRM, static function () use ($limiter, &$fired): void {
+                    if (!$fired && $limiter::isExceededWithin(0)) {
+                        $fired = true;
+
+                        throw $limiter::exceptionForAbortedTest();
+                    }
+                });
+            }
+        }
+
+        $result = $thrown = null;
+
+        try {
+            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown): void {
+                try {
+                    $result = $callable();
+                } catch (\Throwable $t) {
+                    $thrown = $t;
+                }
+            });
+        } finally {
+            if ($handler !== null) {
+                pcntl_signal(SIGALRM, $handler);
+                if ($fired) {
+                    try {
+                        // Sets the grace-period alarm; the exception it throws is the stand-in's.
+                        $handler(SIGALRM);
+                    } catch (\Throwable) {
+                    }
+                }
+            }
+        }
+
+        if (self::$exitStatus !== null) {
+            exit(self::$exitStatus);
+        }
+        if ($thrown !== null) {
+            throw $thrown;
+        }
+
+        return $result; // @phpstan-ignore return.type (the callable returned it, as it did not throw)
+    }
+
+    /**
+     * PHPUnit 13.2+ registers its SIGINT handler from Application::run(), inside the scheduler,
+     * where Swoole 6.3.1+ refuses pcntl_signal(). The private method has no state of its own (its
+     * handler is a static closure over the process id), so it is called here, before the scheduler
+     * starts, and the single warning for PHPUnit's own refused call is dropped until the test run
+     * starts (stopDroppingRefusedRegistration()). Known residual: an interrupt while PHPUnit loads
+     * its configuration already counts as the first one.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function registerInterruptHandlerEarly(): void
+    {
+        if (!function_exists('pcntl_signal') || !self::phpunitIncludes(['13.2' => '13.2.0'])) {
+            return;
+        }
+
+        try {
+            (new \ReflectionMethod(\PHPUnit\TextUI\Application::class, 'registerInterruptHandler'))->invoke(new \PHPUnit\TextUI\Application());
+        } catch (\Throwable) {
+            self::notice('interrupt-handler', 'could not register PHPUnit\'s SIGINT handler before the coroutine scheduler starts (PHPUnit\'s internals have changed); on Swoole 6.3.1+ an interrupt may not stop the run.');
+
+            return;
+        }
+
+        set_error_handler(self::dropRefusedRegistration(...), E_WARNING);
+    }
+
+    /**
+     * Removes the error handler registerInterruptHandlerEarly() registered, if it is still the
+     * topmost one; called when the test run starts.
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function stopDroppingRefusedRegistration(): void
+    {
+        $top = set_error_handler(null);
+        restore_error_handler();
+
+        if ($top instanceof \Closure && (new \ReflectionFunction($top))->getName() === 'dropRefusedRegistration') {
+            restore_error_handler();
+        }
+    }
+
+    /**
      * The hook methods PHPUnit collected for a test class, read through PHPUnit's own (cached)
      * HookMethods API. As of PHPUnit 13.4.0 HookMethods takes an event emitter, through which it
      * warns about misconfigured hook attributes while collecting a class's hooks. It gets PHPUnit's
@@ -490,6 +672,11 @@ class Helper
         self::$prefix = $prefix;
     }
 
+    private static function dropRefusedRegistration(int $level, string $message): bool
+    {
+        return $message === 'pcntl_signal() has been disabled for security reasons';
+    }
+
     /**
      * Takes the test coroutines that wait in a hooked curl call out of it before the process
      * ends. Swoole 6.3 requires that no coroutine waits on a curl handle when the handle is
@@ -587,23 +774,30 @@ class Helper
      */
     private static function cliArgumentsBuilder(): \PHPUnit\TextUI\CliArguments\Builder
     {
-        return self::newPhpunitObject(\PHPUnit\TextUI\CliArguments\Builder::class, static function (): \PHPUnit\Event\Emitter {
-            // The telemetry system is borrowed from PHPUnit's own emitter, since its constructor
-            // arguments vary between PHPUnit versions.
-            $system = (new \ReflectionProperty(\PHPUnit\Event\DispatchingEmitter::class, 'system'))->getValue(\PHPUnit\Event\Facade::emitter());
-            if (!$system instanceof \PHPUnit\Event\Telemetry\System) {
-                throw new \UnexpectedValueException('Unable to obtain the telemetry system of PHPUnit\'s event emitter.');
-            }
+        return self::newPhpunitObject(\PHPUnit\TextUI\CliArguments\Builder::class, self::discardingEmitter(...));
+    }
 
-            return new \PHPUnit\Event\DispatchingEmitter(
-                new class implements \PHPUnit\Event\Dispatcher {
-                    public function dispatch(\PHPUnit\Event\Event $event): void
-                    {
-                    }
-                },
-                $system,
-            );
-        });
+    /**
+     * An event emitter whose events go nowhere, for the PHPUnit objects counit instantiates
+     * before the run (PHPUnit 13.4+ constructor parameter; see newPhpunitObject()).
+     */
+    private static function discardingEmitter(): \PHPUnit\Event\Emitter
+    {
+        // The telemetry system is borrowed from PHPUnit's own emitter, since its constructor
+        // arguments vary between PHPUnit versions.
+        $system = (new \ReflectionProperty(\PHPUnit\Event\DispatchingEmitter::class, 'system'))->getValue(\PHPUnit\Event\Facade::emitter());
+        if (!$system instanceof \PHPUnit\Event\Telemetry\System) {
+            throw new \UnexpectedValueException('Unable to obtain the telemetry system of PHPUnit\'s event emitter.');
+        }
+
+        return new \PHPUnit\Event\DispatchingEmitter(
+            new class implements \PHPUnit\Event\Dispatcher {
+                public function dispatch(\PHPUnit\Event\Event $event): void
+                {
+                }
+            },
+            $system,
+        );
     }
 
     /**

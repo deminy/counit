@@ -31,6 +31,10 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * defaultTimeLimit of 0 with mostly unsized tests), where the run serializes without PHPUnit
  * enforcing anything on the unsized tests.
  *
+ * Swoole 6.3.1+ disables PHPUnit's pcntl calls inside a coroutine scheduler, so such a run keeps
+ * PHPUnit outside the scheduler and gives each test body one of its own; see
+ * Helper::timeLimitedRun().
+ *
  * @internal this class is not covered by the backward compatibility promise for counit
  */
 final class TimeLimit

@@ -243,6 +243,11 @@ class TestCase extends BaseTestCase
         // process-isolated test does not bootstrap the extension, and runs the body blocking.
         Helper::hideFramesFromStackTraces();
 
+        // A time-limited run: PHPUnit runs outside the scheduler; see Helper::timeLimitedRun().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            return Helper::inOwnScheduler(fn (): mixed => $this->invokeTestMethod($methodName, $testArguments));
+        }
+
         if (Helper::isCoroutineFriendly()) {
             // Deliberately lazy: runBare() (final) captured the per-class hook *collection
             // objects* before the test started, so mutating a collection here still affects the

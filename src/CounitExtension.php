@@ -25,6 +25,8 @@ use PHPUnit\Event\TestRunner\ChildProcessStarted;
 use PHPUnit\Event\TestRunner\ChildProcessStartedSubscriber;
 use PHPUnit\Event\TestRunner\ExecutionFinished;
 use PHPUnit\Event\TestRunner\ExecutionFinishedSubscriber;
+use PHPUnit\Event\TestRunner\ExecutionStarted;
+use PHPUnit\Event\TestRunner\ExecutionStartedSubscriber;
 use PHPUnit\Event\TestSuite\Loaded as TestSuiteLoaded;
 use PHPUnit\Event\TestSuite\LoadedSubscriber as TestSuiteLoadedSubscriber;
 use PHPUnit\Framework\Assert;
@@ -127,6 +129,28 @@ final class CounitExtension implements Extension
         Coverage::initialize($configuration);
         UselessTests::initialize($configuration);
         VerdictSequencing::initialize($configuration);
+
+        // See Helper::registerInterruptHandlerEarly().
+        $facade->registerSubscriber(new class implements ExecutionStartedSubscriber {
+            #[\Override]
+            public function notify(ExecutionStarted $event): void
+            {
+                Helper::stopDroppingRefusedRegistration();
+            }
+        });
+
+        // In a time-limited run each test body runs to its end in a scheduler of its own (see
+        // Helper::timeLimitedRun()), so nothing is left for the late reporting and the corrections
+        // below; only the notices apply.
+        if (Helper::$schedulerPerTest) {
+            if (TimeLimit::enforcedForRun()) {
+                TimeLimit::announceSerializedRun();
+            }
+
+            if (VerdictSequencing::activeForRun()) {
+                VerdictSequencing::announceSerializedRun();
+            }
+        }
 
         if (Helper::isCoroutineFriendly()) {
             // First, so that its subscribers are notified ahead of the TestDox collector's.

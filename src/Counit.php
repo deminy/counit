@@ -149,6 +149,12 @@ class Counit
     private static array $testDurations = [];
 
     /**
+     * The caller of a create()/createAndJoin() call that is repeated inside a scheduler of its
+     * own (see Helper::timeLimitedRun()), where the repeated call's own caller is counit's.
+     */
+    private static ?object $callerInOwnScheduler = null;
+
+    /**
      * To run test cases asynchronously when running unit tests using counit (and with the Swoole extension enabled).
      * If the Swoole extension is not enabled, or counit is not in use, the test cases will be executed in the same way
      * as under PHPUnit.
@@ -177,13 +183,23 @@ class Counit
         // process-isolated test does not bootstrap the extension.
         Helper::hideFramesFromStackTraces();
 
-        $trace  = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-        $caller = $trace[1]['object'] ?? null;
+        $trace                      = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        $caller                     = self::$callerInOwnScheduler ?? ($trace[1]['object'] ?? null);
+        self::$callerInOwnScheduler = null;
 
         // Validation comes first, with and without Swoole: a misuse fails in both modes, and
         // before a coroutine is created.
         if ($count > 0 && !$caller instanceof TestCase) {
             throw new Exception(sprintf('Method "%s" should be called directly in a test method of a %s object.', __METHOD__, TestCase::class));
+        }
+
+        // A time-limited run: PHPUnit runs outside the scheduler; see Helper::timeLimitedRun().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            return Helper::inOwnScheduler(static function () use ($caller, $callable, $count, $onJoin): int {
+                self::$callerInOwnScheduler = $caller;
+
+                return self::create($callable, $count, $onJoin);
+            });
         }
 
         if (Helper::isCoroutineFriendly()) {
@@ -789,15 +805,25 @@ class Counit
      */
     public static function createAndJoin(callable $callable): mixed
     {
+        $trace                      = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
+        $caller                     = self::$callerInOwnScheduler ?? ($trace[1]['object'] ?? null);
+        self::$callerInOwnScheduler = null;
+
+        // See create().
+        if (Helper::$schedulerPerTest && !Helper::isCoroutineFriendly()) {
+            return Helper::inOwnScheduler(static function () use ($caller, $callable): mixed {
+                self::$callerInOwnScheduler = $caller;
+
+                return self::createAndJoin($callable);
+            });
+        }
+
         if (!Helper::isCoroutineFriendly()) {
             return self::runWithDeferred($callable);
         }
 
         // See create(): the same warn-once, for a run whose first coroutine is a joined one.
         CounitExtension::warnIfUnregistered();
-
-        $trace  = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS, 2);
-        $caller = $trace[1]['object'] ?? null;
         $testId = $caller instanceof TestCase ? $caller->valueObjectForEvents()->id() : null;
 
         $done             = new Coroutine\Channel(1);
