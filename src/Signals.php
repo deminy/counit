@@ -60,6 +60,9 @@ use Swoole\Coroutine\Channel;
  * - A coroutine suspended in a call Swoole cannot cancel is aborted as soon as it reaches one it
  *   can. Coroutines the aborted test started itself are not aborted; the end-of-run drain waits
  *   for them.
+ * - A coroutine past its body (its deferred cleanups and counit's bookkeeping after them, outside
+ *   Helper::abortable()) is not aborted, since nothing would catch the abort there: it is waited
+ *   for, and the handler's exception is the verdict.
  * - A second SIGINT makes PHPUnit's handler call exit(), which Swoole turns into an exception
  *   inside a coroutine. It is honored where counit sees it -- in its own waits and at the top
  *   of a test's coroutine (see Helper::endProcess()) -- and the process ends at once, as in
@@ -113,8 +116,10 @@ final class Signals
                 while (Coroutine::exists($cid)) {
                     // Cancelling resumes the coroutine at once. It fails while the coroutine is in
                     // a call Swoole cannot cancel, and is tried again after the next tick. (The
-                    // stubs PHPStan reads predate the second parameter, added in Swoole 6.1.)
-                    if ($signal !== null && !$aborted && Coroutine::cancel($cid, true)) { // @phpstan-ignore arguments.count
+                    // stubs PHPStan reads predate the second parameter, added in Swoole 6.1.) Not
+                    // while the coroutine is past its body, where nothing would catch the abort:
+                    // see Helper::abortable().
+                    if ($signal !== null && !$aborted && Helper::insideAbortable($cid) && Coroutine::cancel($cid, true)) { // @phpstan-ignore arguments.count
                         $aborted = true;
 
                         continue;

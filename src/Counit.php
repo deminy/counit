@@ -260,7 +260,7 @@ class Counit
 
                 try {
                     try {
-                        $callable();
+                        Helper::abortable($callable);
                     } catch (\Throwable $e) {
                         // An expectation the body registered after its first yield decides what
                         // its Throwable means; see LateExpectations. A no-op for a body PHPUnit
@@ -309,7 +309,7 @@ class Counit
 
                     try {
                         try {
-                            self::runDeferred(self::currentCoroutineId());
+                            Helper::abortable(static fn () => self::runDeferred(self::currentCoroutineId()));
                         } catch (\Throwable $e) {
                             // Blocking mode runs the cleanups inside the test method, so what one
                             // of them throws after a body that returned is what the test method
@@ -855,7 +855,7 @@ class Counit
             $obHandle = OutputCapture::start();
 
             try {
-                $result = $callable();
+                $result = Helper::abortable($callable);
             } catch (\Throwable $e) {
                 // The process is ending; see create().
                 Helper::parkIfEnding();
@@ -867,7 +867,7 @@ class Counit
                 Helper::parkIfEnding();
 
                 try {
-                    self::runDeferred(self::currentCoroutineId());
+                    Helper::abortable(static fn () => self::runDeferred(self::currentCoroutineId()));
                 } catch (\Throwable $e) {
                     // A failing cleanup must not mask a failing body -- but an exit() in one
                     // ends the process whatever the body did; see honorTestExit().
