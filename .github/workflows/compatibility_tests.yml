@@ -2438,7 +2438,8 @@ jobs:
         # emits and overwrites the times -- in the file and in the JUnit report -- with measured
         # wall-clock durations (see HistoryCorrector). Expected content is identical with and
         # without Swoole: the three post-yield defects present, the genuinely passing test's
-        # entry absent, and every duration of a 1s-sleeping test at least 1s.
+        # entry absent, and every duration of a 1s-sleeping test at least 0.99s: Swoole truncates
+        # timer deadlines to whole milliseconds, so its sleep(1) can return 1-2 ms early.
         run: |
           rm -rf /tmp/history
           rc=0
@@ -2456,8 +2457,8 @@ jobs:
                   && isset($defects[$prefix . "testErrorsAfterYield"])
                   && isset($defects[$prefix . "testDataSetFailsAfterYield with data set \"failing set\""])
                   && !isset($defects[$prefix . "testPassesAfterYield"])
-                  && ($times[$prefix . "testPassesAfterYield"] ?? 0) >= 1
-                  && ($times[$prefix . "testFailsAfterYield"] ?? 0) >= 1
+                  && ($times[$prefix . "testPassesAfterYield"] ?? 0) >= 0.99
+                  && ($times[$prefix . "testFailsAfterYield"] ?? 0) >= 0.99
               ));
           ' "$historyFile"
           # Whether a skipped test has a duration in the history depends on PHPUnit: the result
@@ -2482,9 +2483,9 @@ jobs:
                   isset($defects[$prefix . "testSkippedBeforeYield"])
                   && isset($defects[$prefix . "testSkippedAfterYield"])
                   && isset($defects[$prefix . "testIncompleteAfterYield"])
-                  && ($times[$prefix . "testIncompleteAfterYield"] ?? 0) >= 1
+                  && ($times[$prefix . "testIncompleteAfterYield"] ?? 0) >= 0.99
                   && ($skipsAreTimed
-                      ? ($times[$prefix . "testSkippedAfterYield"] ?? 0) >= 1
+                      ? ($times[$prefix . "testSkippedAfterYield"] ?? 0) >= 0.99
                       : !isset($times[$prefix . "testSkippedBeforeYield"]))
               ));
           ' "$historyFile"
@@ -2509,7 +2510,7 @@ jobs:
               $times  = json_decode((string) file_get_contents($argv[1]), true)["times"] ?? [];
               $after  = $times[$prefix . "testSkippedAfterYield"] ?? 0;
               $before = $times[$prefix . "testSkippedBeforeYield"] ?? 0;
-              exit((int) !($skipsAreTimed ? $after >= 1 && $after < 4 && $before < 4 : $after == 5 && $before == 5));
+              exit((int) !($skipsAreTimed ? $after >= 0.99 && $after < 4 && $before < 4 : $after == 5 && $before == 5));
           ' "$historyFile"
           php -r '
               $d = new DOMDocument();
