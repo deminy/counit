@@ -50,6 +50,13 @@ class Helper
     private static $curlWaitsAborted = false;
 
     /**
+     * What the test printed in its own scheduler; see inOwnScheduler().
+     *
+     * @var string
+     */
+    private static $ownSchedulerOutput = '';
+
+    /**
      * Whether counit's frames were taken out of PHPUnit's stack traces; null before the attempt.
      *
      * @var bool|null
@@ -72,9 +79,8 @@ class Helper
      * one of its own (inOwnScheduler()), on every Swoole series alike. No concurrency is lost:
      * TimeLimit joins every test of such a run anyway. Class-level hooks, data providers and the
      * manual approach's code outside Counit::create() then run outside any coroutine; see
-     * docs/compatibility.md. The configuration file is found as PHPUnit 8/9 find it: -c or
-     * --configuration (a file, or a directory holding phpunit.xml or phpunit.xml.dist), else
-     * phpunit.xml or phpunit.xml.dist in the working directory.
+     * docs/compatibility.md. Options and the configuration file are found as PHPUnit 8/9 find
+     * them; see xmlConfigurationAttributes().
      *
      * @param string[] $argv
      *
@@ -91,45 +97,33 @@ class Helper
             return false;
         }
 
-        $file = null;
-        foreach ($argv as $i => $arg) {
-            if ($arg === '--enforce-time-limit') {
+        // PHPUnit 8 only suggests php-invoker, and enforces nothing without it; see
+        // TimeLimit::enforcedForRun().
+        if (!class_exists(\SebastianBergmann\Invoker\Invoker::class)) {
+            return false;
+        }
+
+        foreach (self::optionArguments($argv) as $arg) {
+            if (is_string($arg) && self::isLongOption($arg, 'enforce-time-limit', 2)) {
                 return true;
             }
-            if ($arg === '--no-configuration') {
-                return false;
-            }
-            if (($arg === '-c' || $arg === '--configuration') && isset($argv[$i + 1])) {
-                $file = $argv[$i + 1];
-            } elseif (strpos($arg, '--configuration=') === 0) {
-                $file = substr($arg, strlen('--configuration='));
-            }
         }
 
-        $candidates = [];
-        foreach ($file === null ? ['.'] : [$file] as $path) {
-            $candidates = is_dir($path) ? [$path . '/phpunit.xml', $path . '/phpunit.xml.dist'] : [$path];
-        }
-        foreach ($candidates as $candidate) {
-            if (!is_file($candidate)) {
-                continue;
-            }
-            $document = new \DOMDocument();
-            if (!@$document->load($candidate)) {
-                return false; // PHPUnit reports it.
-            }
-
-            return $document->documentElement !== null
-                && filter_var($document->documentElement->getAttribute('enforceTimeLimit'), FILTER_VALIDATE_BOOLEAN);
-        }
-
-        return false;
+        // PHPUnit 8/9 read the attribute as a boolean only when it is "true" or "false".
+        return strtolower(self::xmlConfigurationAttributes($argv)['enforceTimeLimit'] ?? '') === 'true';
     }
 
     /**
      * Runs $callable in a coroutine scheduler of its own and hands its result, or what it threw,
      * back to the caller outside the scheduler; used for each test when $schedulerPerTest is set.
      * An exit() honored inside it (endProcess()) ends the process here, outside it.
+     *
+     * The scheduler ends as soon as $callable returns: a coroutine or a Swoole\Timer the test
+     * left behind stays suspended for good, and nothing of it runs any more (Swoole\Event::exit();
+     * checked on Swoole 4.8 to 6.3) -- where Swoole\Coroutine\run() would wait for it, past the
+     * test's time limit or forever. What $callable prints is captured and printed again outside
+     * the scheduler, into PHPUnit's output buffer: Swoole gives every coroutine an output-buffer
+     * stack of its own.
      *
      * @template T
      *
@@ -141,20 +135,58 @@ class Helper
      */
     public static function inOwnScheduler(callable $callable)
     {
-        $result = $thrown = null;
-        \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown): void {
-            try {
-                $result = $callable();
-            } catch (\Throwable $t) {
-                $thrown = $t;
-            }
-        });
+        $result   = $thrown = null;
+        $finished = false;
+
+        try {
+            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown, &$finished): void {
+                // Chunk size 1: every write reaches the property at once, also from a coroutine
+                // that is never resumed.
+                ob_start(static function (string $chunk): string {
+                    self::$ownSchedulerOutput .= $chunk;
+
+                    return '';
+                }, 1);
+
+                try {
+                    $result = $callable();
+                } catch (\Throwable $t) {
+                    $thrown = $t;
+                } finally {
+                    $finished = true;
+                    while (ob_get_level() > 0) {
+                        ob_end_flush();
+                    }
+
+                    // Leave what the test left behind suspended; see above.
+                    if (Coroutine::stats()['coroutine_num'] > 1 || \Swoole\Timer::list()->count() > 0) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
+                        Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
+                        \Swoole\Timer::clearAll();
+                        \Swoole\Event::defer(static function () use (&$thrown): void {
+                            try {
+                                \Swoole\Event::exit();
+                            } catch (\Throwable $t) {
+                                // A time limit exceeded just now: the test's verdict.
+                                $thrown = $thrown ?? $t;
+                            }
+                        });
+                    }
+                }
+            });
+        } finally {
+            echo self::$ownSchedulerOutput;
+            self::$ownSchedulerOutput = '';
+        }
 
         if (self::$exitStatus !== null) {
             exit(self::$exitStatus);
         }
         if ($thrown !== null) {
             throw $thrown;
+        }
+        if (!$finished) {
+            // Every coroutine waited for something that could not come.
+            throw new Exception('The test never finished: all of its coroutines were asleep (a deadlock).');
         }
 
         return $result; // @phpstan-ignore return.type (the callable returned it, as it did not throw)
@@ -214,7 +246,7 @@ class Helper
      * resolved the way PHPUnit resolves it: an explicit -c/--configuration option first (a file,
      * or a directory holding phpunit.xml / phpunit.xml.dist), then phpunit.xml / phpunit.xml.dist
      * in the working directory unless --no-configuration is given -- which does not switch an
-     * explicit option off.
+     * explicit option off. Long options may be abbreviated, as PHPUnit allows (--conf).
      * For run-level settings PHPUnit 8/9 expose through no public accessor; a command-line
      * option wins by being present, otherwise the attribute decides.
      *
@@ -226,25 +258,28 @@ class Helper
      */
     public static function xmlConfigurationAttributes(array $argv): array
     {
-        $argv       = self::optionArguments($argv);
-        $attributes = [];
-        $configFile = null;
+        $argv            = self::optionArguments($argv);
+        $attributes      = [];
+        $configFile      = null;
+        $noConfiguration = false;
         foreach ($argv as $i => $arg) {
             if (!is_string($arg)) {
                 continue;
             }
-            if ($arg === '-c' || $arg === '--configuration') {
+            if ($arg === '-c' || (self::isLongOption($arg, 'configuration', 3) && strpos($arg, '=') === false)) {
                 $configFile = isset($argv[$i + 1]) && is_string($argv[$i + 1]) ? $argv[$i + 1] : null;
-            } elseif (strpos($arg, '--configuration=') === 0) {
-                $configFile = substr($arg, strlen('--configuration='));
+            } elseif (self::isLongOption($arg, 'configuration', 3)) {
+                $configFile = substr($arg, strpos($arg, '=') + 1);
             } elseif (strpos($arg, '-c') === 0 && $arg !== '-c' && strpos($arg, '--') !== 0) {
                 $configFile = substr($arg, 2);
+            } elseif (self::isLongOption($arg, 'no-configuration', 6)) {
+                $noConfiguration = true;
             }
         }
         if ($configFile !== null && is_dir($configFile)) {
             $directory  = rtrim($configFile, '/\\');
             $configFile = is_file($directory . '/phpunit.xml') ? $directory . '/phpunit.xml' : $directory . '/phpunit.xml.dist';
-        } elseif ($configFile === null && !in_array('--no-configuration', $argv, true)) {
+        } elseif ($configFile === null && !$noConfiguration) {
             if (is_file('phpunit.xml')) {
                 $configFile = 'phpunit.xml';
             } elseif (is_file('phpunit.xml.dist')) {
@@ -355,7 +390,8 @@ class Helper
         while (ob_get_level() > 0 && ($content = @ob_get_clean()) !== false) {
             $buffered = $content . $buffered;
         }
-        fwrite(STDOUT, $buffered);
+        fwrite(STDOUT, self::$ownSchedulerOutput . $buffered);
+        self::$ownSchedulerOutput = '';
 
         self::abortCurlWaits();
 
@@ -442,6 +478,22 @@ class Helper
             $prefix = uniqid('test-key-') . '-' . getmypid() . '-';
         }
         self::$prefix = $prefix;
+    }
+
+    /**
+     * Whether $arg is the long option $option, or an abbreviation of it as PHPUnit 8/9 accept
+     * one: a prefix of at least $uniquePrefix characters, the length that no other option of
+     * PHPUnit 8/9 shares; with or without "=value".
+     * shortcut: $uniquePrefix is taken from PHPUnit 8/9's option lists, which no longer change.
+     */
+    private static function isLongOption(string $arg, string $option, int $uniquePrefix): bool
+    {
+        if (strpos($arg, '--') !== 0) {
+            return false;
+        }
+        $name = explode('=', substr($arg, 2), 2)[0];
+
+        return strlen($name) >= $uniquePrefix && strpos($option, $name) === 0;
     }
 
     /**

@@ -87,6 +87,16 @@ final class CoroutineGroup
             return;
         }
 
+        // A time-limited run (see Helper::timeLimitedRun()): the group gets a scheduler of the
+        // test's kind.
+        if (Helper::$schedulerPerTest && Coroutine::getCid() === -1) {
+            Helper::inOwnScheduler(static function () use ($callables): void {
+                self::runViaNestedCoroutines(null, ...$callables);
+            });
+
+            return;
+        }
+
         if (Coroutine::getCid() === -1) {
             self::runViaScheduler(...$callables);
 
@@ -144,6 +154,15 @@ final class CoroutineGroup
         }
 
         if ($callables === []) {
+            return;
+        }
+
+        // See run(); the scheduler ends at the deadline, leaving what still runs suspended.
+        if (Helper::$schedulerPerTest && Coroutine::getCid() === -1) {
+            Helper::inOwnScheduler(static function () use ($seconds, $callables): void {
+                self::runViaNestedCoroutines($seconds, ...$callables);
+            });
+
             return;
         }
 

@@ -467,6 +467,23 @@ jobs:
           test "$elapsed" -lt 4
           grep -qF 'Tests: 1, Assertions: 1, Failures: 1.' /tmp/time-limit-hang.log
           if grep -qF -e 'was not aborted' -e 'has been disabled' /tmp/time-limit-hang.log; then exit 1; fi
+          # Each test gets a scheduler of its own in a time-limited run: its output still reaches
+          # PHPUnit, and a coroutine, a timer or a CoroutineGroup member it leaves behind neither
+          # holds the run up nor runs later.
+          for target in TimeLimitLeftoversTest TimeLimitLeftoversManualTest; do
+            rc=0
+            SECONDS=0
+            ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=5 "tests/regression/${target}.php" > /tmp/time-limit-left.log 2>&1 || rc=$?
+            elapsed=$SECONDS
+            cat /tmp/time-limit-left.log
+            test "$rc" -eq 0
+            test "$elapsed" -lt 3
+            case "$target" in
+              TimeLimitLeftoversTest) grep -qF 'OK (3 tests, 3 assertions)' /tmp/time-limit-left.log ;;
+              TimeLimitLeftoversManualTest) grep -qF 'OK (2 tests, 2 assertions)' /tmp/time-limit-left.log ;;
+            esac
+            if grep -qF -e 'resumed' -e 'ticked' -e 'has been disabled' /tmp/time-limit-left.log; then exit 1; fi
+          done
 
       - name: Test Global-State Backup Semantics
         # @backupGlobals / @backupStaticAttributes (and the matching configuration): PHPUnit

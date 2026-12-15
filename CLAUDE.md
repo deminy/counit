@@ -92,8 +92,11 @@ blocking) is the central design constraint of the codebase: every change must be
   series, and each test gets a scheduler of its own (`Helper::inOwnScheduler()`, from `TestCase` -- on `master`
   around `invokeTestMethod()`, on `0.x` around the whole `runBare()` -- and from `Counit::create()`/`createAndJoin()`).
   Those runs join every test anyway; data providers and the class-level hooks (on `master` every test hook) then run
-  outside any coroutine (documented). On `master` the script also registers PHPUnit 13.2+'s `SIGINT` handler before
-  the scheduler starts (`Helper::registerInterruptHandlerEarly()`).
+  outside any coroutine (documented). Each such scheduler ends with its test (`Swoole\Event::exit()`): what the test
+  left behind (`go()`, a timer) is never resumed, and what it printed is captured and printed again outside, since
+  every coroutine has its own output-buffer stack. A `CoroutineGroup` called outside a coroutine there gets one too.
+  On `master` the script also registers PHPUnit 13.2+'s `SIGINT` handler before the scheduler starts
+  (`Helper::registerInterruptHandlerEarly()`).
 
 ### The core problem
 

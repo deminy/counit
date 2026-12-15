@@ -145,10 +145,7 @@ if (extension_loaded('swoole') && !$repeatRequested) {
             // Swoole only honors hook flags configured before the coroutine scheduler starts, so
             // they must be set here rather than from inside a test. See
             // Deminy\Counit\Helper::coroutineHookFlags() for why STDIO/file hooks are excluded.
-            'hook_flags'     => Deminy\Counit\Helper::coroutineHookFlags(),
-            'exit_condition' => function (): bool {
-                return Swoole\Coroutine::stats()['coroutine_num'] === 0;
-            },
+            'hook_flags' => Deminy\Counit\Helper::coroutineHookFlags(),
         ]
     );
 
@@ -160,6 +157,12 @@ if (extension_loaded('swoole') && !$repeatRequested) {
         Deminy\Counit\Helper::$schedulerPerTest = true;
         $code                                   = PHPUnit\TextUI\Command::main(false);
     } else {
+        // Not for the schedulers of a time-limited run: Helper::inOwnScheduler() ends each one.
+        Swoole\Coroutine::set([
+            'exit_condition' => function (): bool {
+                return Swoole\Coroutine::stats()['coroutine_num'] === 0;
+            },
+        ]);
         Swoole\Coroutine\run(function () use (&$code): void {
             try {
                 $code = PHPUnit\TextUI\Command::main(false);
