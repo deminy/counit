@@ -125,6 +125,14 @@ class Helper
      * the scheduler, into PHPUnit's output buffer: Swoole gives every coroutine an output-buffer
      * stack of its own.
      *
+     * PHPUnit's time-limit handler (php-invoker's) throws in whichever coroutine runs PHP code when
+     * the alarm is dispatched. Where no catch block of counit's is around -- its bookkeeping after
+     * the test, a coroutine the test started itself (go()) -- Swoole would end the process with
+     * "Uncaught TimeoutException". So while the scheduler runs, a stand-in throws the exception
+     * only below abortable(); anywhere else it is kept as the test's verdict, and the scheduler
+     * ends at once, as above. The test's coroutines are then not resumed: its tearDown() does not
+     * run.
+     *
      * @template T
      *
      * @param callable(): T $callable
@@ -135,11 +143,48 @@ class Helper
      */
     public static function inOwnScheduler(callable $callable)
     {
-        $result   = $thrown = null;
+        $result   = $thrown = $late = null;
         $finished = false;
+        $ending   = false;
+
+        // Leave what the test left behind suspended; see above.
+        $end = static function () use (&$late, &$ending): void {
+            if ($ending) {
+                return;
+            }
+            $ending = true;
+            Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
+            \Swoole\Timer::clearAll();
+            \Swoole\Event::defer(static function () use (&$late): void {
+                try {
+                    \Swoole\Event::exit();
+                } catch (\Throwable $t) {
+                    // A time limit exceeded just now: the test's verdict.
+                    $late = $late ?? $t;
+                }
+            });
+        };
+
+        // Where a time limit's exception goes; see above.
+        $handler = function_exists('pcntl_signal_get_handler') ? pcntl_signal_get_handler(SIGALRM) : null;
+        if (!is_callable($handler)) {
+            $handler = null;
+        } else {
+            pcntl_signal(SIGALRM, static function (...$arguments) use ($handler, &$late, $end): void {
+                try {
+                    $handler(...$arguments);
+                } catch (\Throwable $t) {
+                    if (Coroutine::getCid() === -1 || self::insideAbortable()) {
+                        throw $t;
+                    }
+                    $late = $late ?? $t;
+                    $end();
+                }
+            }, true);
+        }
 
         try {
-            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown, &$finished): void {
+            \Swoole\Coroutine\run(static function () use ($callable, &$result, &$thrown, &$finished, $end): void {
                 // Chunk size 1: every write reaches the property at once, also from a coroutine
                 // that is never resumed.
                 ob_start(static function (string $chunk): string {
@@ -149,7 +194,7 @@ class Helper
                 }, 1);
 
                 try {
-                    $result = $callable();
+                    $result = self::abortable($callable);
                 } catch (\Throwable $t) {
                     $thrown = $t;
                 } finally {
@@ -158,25 +203,21 @@ class Helper
                         ob_end_flush();
                     }
 
-                    // Leave what the test left behind suspended; see above.
                     if (Coroutine::stats()['coroutine_num'] > 1 || \Swoole\Timer::list()->count() > 0) { // @phpstan-ignore offsetAccess.nonOffsetAccessible
-                        Coroutine::set(['enable_deadlock_check' => false, 'log_level' => SWOOLE_LOG_ERROR]);
-                        \Swoole\Timer::clearAll();
-                        \Swoole\Event::defer(static function () use (&$thrown): void {
-                            try {
-                                \Swoole\Event::exit();
-                            } catch (\Throwable $t) {
-                                // A time limit exceeded just now: the test's verdict.
-                                $thrown = $thrown ?? $t;
-                            }
-                        });
+                        $end();
                     }
                 }
             });
         } finally {
+            if ($handler !== null) {
+                pcntl_signal(SIGALRM, $handler, true);
+            }
             echo self::$ownSchedulerOutput;
             self::$ownSchedulerOutput = '';
         }
+
+        // What the test threw takes precedence over a limit exceeded after it.
+        $thrown = $thrown ?? $late;
 
         if (self::$exitStatus !== null) {
             exit(self::$exitStatus);
@@ -190,6 +231,41 @@ class Helper
         }
 
         return $result; // @phpstan-ignore return.type (the callable returned it, as it did not throw)
+    }
+
+    /**
+     * Calls $callable. Its frame on a coroutine's call stack tells that a catch block of counit's is
+     * around, so a time limit's exception may be thrown there; see inOwnScheduler(). A frame has no
+     * window, unlike a flag set and cleared around the call. Call it only inside a try block that
+     * catches every Throwable.
+     *
+     * @template T
+     *
+     * @param callable(): T $callable
+     *
+     * @return T
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function abortable(callable $callable)
+    {
+        return $callable();
+    }
+
+    /**
+     * Whether the current coroutine runs below abortable().
+     *
+     * @internal this method is not covered by the backward compatibility promise for counit
+     */
+    public static function insideAbortable(): bool
+    {
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if ($frame['function'] === 'abortable' && ($frame['class'] ?? null) === self::class) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

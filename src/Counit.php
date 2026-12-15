@@ -344,7 +344,7 @@ class Counit
                     }
 
                     try {
-                        $callable();
+                        Helper::abortable($callable);
                     } catch (\Throwable $e) {
                         // The process is ending, and this coroutine was taken out of the call it
                         // waited in for that: it is parked. See Helper::endProcess().
@@ -692,7 +692,7 @@ class Counit
             $obHandle = $captureOutput ? OutputCapture::start() : null;
 
             try {
-                $result = $callable();
+                $result = Helper::abortable($callable);
             } catch (\Throwable $e) {
                 Helper::parkIfEnding();
 

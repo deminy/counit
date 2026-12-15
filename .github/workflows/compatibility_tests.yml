@@ -484,6 +484,15 @@ jobs:
             esac
             if grep -qF -e 'resumed' -e 'ticked' -e 'has been disabled' /tmp/time-limit-left.log; then exit 1; fi
           done
+          # A limit exceeded while a coroutine the test started itself runs PHP code is the
+          # test's verdict, not an uncaught exception that ends the process.
+          rc=0
+          ./counit -c phpunit.xml.dist --enforce-time-limit --default-time-limit=1 tests/regression/TimeLimitStrayCoroutineTest.php > /tmp/time-limit-stray.log 2>&1 || rc=$?
+          cat /tmp/time-limit-stray.log
+          test "$rc" -eq 0
+          grep -qF 'Tests: 2, Assertions: 1, Risky: 2.' /tmp/time-limit-stray.log
+          grep -qF 'Execution aborted after 1 second' /tmp/time-limit-stray.log
+          if grep -qF -e 'Uncaught' -e 'has been disabled' /tmp/time-limit-stray.log; then exit 1; fi
 
       - name: Test Global-State Backup Semantics
         # @backupGlobals / @backupStaticAttributes (and the matching configuration): PHPUnit

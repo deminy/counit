@@ -265,7 +265,7 @@ final class CoroutineGroup
             $cid = Coroutine::create(static function () use ($callable, $waitGroup, &$thrown, $errorReporting): void {
                 error_reporting($errorReporting);
                 try {
-                    $callable();
+                    Helper::abortable($callable);
                 } catch (\Throwable $e) {
                     // The process is ending, and this callable was taken out of a request for
                     // that: it is parked, and the test that waits for it is not resumed. See

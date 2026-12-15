@@ -95,6 +95,9 @@ blocking) is the central design constraint of the codebase: every change must be
   outside any coroutine (documented). Each such scheduler ends with its test (`Swoole\Event::exit()`): what the test
   left behind (`go()`, a timer) is never resumed, and what it printed is captured and printed again outside, since
   every coroutine has its own output-buffer stack. A `CoroutineGroup` called outside a coroutine there gets one too.
+  A time limit's exception is thrown only into code below `Helper::abortable()` (a frame inside a catch-all of
+  counit's); anywhere else (a wrapper's tail, a coroutine the test started) it becomes the test's verdict and ends
+  that scheduler; on `master` `Signals::join()` also aborts only a coroutine below it.
   On `master` the script also registers PHPUnit 13.2+'s `SIGINT` handler before the scheduler starts
   (`Helper::registerInterruptHandlerEarly()`).
 
